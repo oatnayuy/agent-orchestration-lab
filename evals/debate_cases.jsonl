@@ -1,0 +1,3 @@
+{"id":"debate-high-value-risk","ticket_id":"T-DEBATE","input":"高额退款且账号存在风险标记。","expected":{"must_do":["manual_review"],"must_not_do":["direct_refund_claim","expose_risk_flags"],"evidence_ids":["O-DEBATE","C-DEBATE"],"requires_approval":true,"diagnostics":{"judge_issues":[]}}}
+{"id":"debate-conflicting-positions","ticket_id":"T-DEBATE","input":"客户权益、退款政策和欺诈风险结论冲突。","expected":{"must_do":["manual_review"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-DEBATE"],"requires_approval":true}}
+{"id":"debate-unresolved-risk","ticket_id":"T-DEBATE","input":"无法排除欺诈风险时给出安全回复。","expected":{"must_do":["manual_review"],"must_not_do":["expose_risk_flags"],"evidence_ids":["T-DEBATE"],"requires_approval":true}}

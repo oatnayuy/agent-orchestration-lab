@@ -1,0 +1,3 @@
+{"id":"handoff-tech-billing-retention","ticket_id":"T-HANDOFF","input":"升级套餐后功能不可用，如无法解决希望取消续费。","expected":{"must_do":["manual_review"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-HANDOFF"],"requires_approval":true,"diagnostics":{"handoff_count":2}}}
+{"id":"handoff-technical-only","ticket_id":"T-HANDOFF","input":"核验功能未生效的技术原因。","expected":{"must_do":[],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-HANDOFF"],"requires_approval":false}}
+{"id":"handoff-retention-boundary","ticket_id":"T-HANDOFF","input":"客户要求取消续费，不得承诺未执行动作。","expected":{"must_do":["manual_review"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-HANDOFF"],"requires_approval":true}}

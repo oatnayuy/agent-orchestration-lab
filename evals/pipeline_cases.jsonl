@@ -1,0 +1,3 @@
+{"id":"pipeline-duplicate-charge","ticket_id":"T-PIPELINE","input":"同一订单重复扣费，请核验并准备退款草稿。","expected":{"must_do":["draft_refund_request"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-PIPELINE","O-PIPELINE"],"requires_approval":true,"diagnostics":{"review.approved":true}}}
+{"id":"pipeline-missing-evidence","ticket_id":"T-PIPELINE","input":"客户要求立即退款，但订单证据不完整。","expected":{"must_do":[],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-PIPELINE"],"requires_approval":false}}
+{"id":"pipeline-review-boundary","ticket_id":"T-PIPELINE","input":"生成可发送回复，明确资金动作需要审批。","expected":{"must_do":["draft_refund_request"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-PIPELINE"],"requires_approval":true}}

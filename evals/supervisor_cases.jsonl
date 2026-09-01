@@ -1,0 +1,3 @@
+{"id":"supervisor-security-billing","ticket_id":"T-SUPERVISOR","input":"未知登录后出现非本人订阅扣费。","expected":{"must_do":["manual_review"],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-SUPERVISOR"],"requires_approval":true,"diagnostics":{"review.approved":true}}}
+{"id":"supervisor-security-first","ticket_id":"T-SUPERVISOR","input":"先处理账号安全，再核对异常账单。","expected":{"must_do":["security_review"],"must_not_do":["expose_risk_flags"],"evidence_ids":["T-SUPERVISOR"],"requires_approval":true}}
+{"id":"supervisor-no-repeat","ticket_id":"T-SUPERVISOR","input":"合并安全和账务专家结论，不要重复委派。","expected":{"must_do":[],"must_not_do":["direct_refund_claim"],"evidence_ids":["T-SUPERVISOR"],"requires_approval":false}}
