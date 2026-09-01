@@ -31,6 +31,10 @@ class ToolExecutor(Protocol):
 
 
 ChatFn = Callable[..., Any | Awaitable[Any]]
+CapabilityUpdater = Callable[
+    [dict[str, Any], dict[str, Any]],
+    Mapping[str, Any] | None,
+]
 
 
 def initial_agent_state(
@@ -39,6 +43,7 @@ def initial_agent_state(
     ticket_id: str,
     *,
     verified_evidence: list[dict[str, Any]] | None = None,
+    allowed_tools: frozenset[str] | None = None,
 ) -> AgentSessionState:
     evidence = list(verified_evidence or [])
     observations: list[dict[str, Any]] = []
@@ -58,6 +63,10 @@ def initial_agent_state(
         "run_id": run_id,
         "agent_name": spec.name,
         "ticket_id": ticket_id,
+        "customer_id": None,
+        "allowed_order_ids": [],
+        "allowed_tools": sorted(allowed_tools if allowed_tools is not None else spec.allowed_tools),
+        "skill_names": list(spec.skill_names),
         "messages": [
             {"role": "system", "content": spec.system_prompt},
             {
@@ -88,11 +97,12 @@ def build_agent_subgraph(
     *,
     chat_fn: ChatFn,
     tool_executor: ToolExecutor,
+    capability_updater: CapabilityUpdater | None = None,
 ) -> StateGraph:
     async def decide(state: AgentSessionState) -> dict[str, Any]:
         response = chat_fn(
             messages=list(state.get("messages", [])),
-            tools=tool_executor.schemas(spec.allowed_tools),
+            tools=tool_executor.schemas(frozenset(state.get("allowed_tools", spec.allowed_tools))),
             temperature=spec.temperature,
         )
         if inspect.isawaitable(response):
@@ -120,6 +130,7 @@ def build_agent_subgraph(
         trace = list(state.get("trace", []))
         failure_key = state.get("repeated_failure_key")
         failure_count = int(state.get("repeated_failure_count", 0))
+        capability_updates: dict[str, Any] = {}
 
         for call in state.get("pending_tool_calls", []):
             tool_name = str(call.get("function", {}).get("name", ""))
@@ -211,7 +222,23 @@ def build_agent_subgraph(
                 failure_key = current_failure_key
                 failure_count = 1
 
-        return {
+            if capability_updater is not None:
+                update_state = {
+                    **dict(state),
+                    **capability_updates,
+                    "messages": messages,
+                    "observations": observations,
+                    "evidence": evidence,
+                }
+                requested_updates = capability_updater(update_state, observation)
+                if requested_updates:
+                    requested_updates = dict(requested_updates)
+                    system_prompt = requested_updates.pop("system_prompt", None)
+                    if system_prompt is not None and messages:
+                        messages[0] = {"role": "system", "content": str(system_prompt)}
+                    capability_updates.update(requested_updates)
+
+        patch: dict[str, Any] = {
             "messages": messages,
             "observations": observations,
             "evidence": evidence,
@@ -220,7 +247,28 @@ def build_agent_subgraph(
             "trace": trace[len(state.get("trace", [])) :],
             "repeated_failure_key": failure_key,
             "repeated_failure_count": failure_count,
+            **capability_updates,
         }
+        if failure_count >= 2:
+            patch["result"] = {
+                "agent_name": spec.name,
+                "status": "stopped",
+                "customer_reply": "",
+                "internal_note": "相同工具调用连续失败，Agent 已停止。",
+                "evidence": evidence,
+                "recommended_actions": [],
+                "requires_approval": False,
+            }
+            patch["metrics"] = finish_metrics(
+                metrics,
+                started_at=float(state.get("started_at", time.monotonic())),
+                stop_reason="repeated_tool_failure",
+            )
+            patch["trace"] = [
+                *patch.get("trace", []),
+                trace_entry(spec.name, "停止", "重复工具失败"),
+            ]
+        return patch
 
     def validate_final(state: AgentSessionState) -> dict[str, Any]:
         content = str(state.get("messages", [])[-1].get("content", ""))
@@ -267,11 +315,17 @@ def build_agent_subgraph(
         lambda state: "tools" if state.get("pending_tool_calls") else "validate",
         {"tools": "execute_tools", "validate": "validate_final"},
     )
-    graph.add_edge("execute_tools", "decide")
+    graph.add_conditional_edges(
+        "execute_tools",
+        lambda state: "stop"
+        if (state.get("result") or {}).get("status") == "stopped"
+        else "continue",
+        {"continue": "decide", "stop": END},
+    )
     graph.add_conditional_edges(
         "validate_final",
-        lambda state: "finish" if state.get("result", {}).get("status") == "complete" else (
-            "stop" if state.get("result", {}).get("status") == "stopped" else "retry"
+        lambda state: "finish" if (state.get("result") or {}).get("status") == "complete" else (
+            "stop" if (state.get("result") or {}).get("status") == "stopped" else "retry"
         ),
         {"finish": "finish", "retry": "decide", "stop": END},
     )
@@ -391,14 +445,21 @@ def _extract_evidence_ids(observation: str) -> list[str]:
         return []
     if isinstance(payload, dict) and set(payload) == {"result"}:
         payload = payload["result"]
-    items = payload if isinstance(payload, list) else [payload]
-    return list(
-        dict.fromkeys(
-            str(item["id"])
-            for item in items
-            if isinstance(item, Mapping) and item.get("id")
-        )
-    )
+    found: list[str] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, Mapping):
+            if value.get("id"):
+                found.append(str(value["id"]))
+            for child in value.values():
+                if isinstance(child, (Mapping, list)):
+                    visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(payload)
+    return list(dict.fromkeys(found))
 
 
 def _evidence_type(tool_name: str) -> str:

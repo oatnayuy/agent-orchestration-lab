@@ -10,6 +10,8 @@ RouteName = Literal["context", "triage", "skills", "writer", "reviewer", "done"]
 
 class SupportState(TypedDict, total=False):
     ticket_id: str
+    customer_id: str | None
+    allowed_order_ids: list[str]
     ticket: dict[str, Any] | None
     customer: dict[str, Any] | None
     orders: list[dict[str, Any]]
@@ -37,6 +39,10 @@ class AgentSessionState(TypedDict, total=False):
     run_id: str
     agent_name: str
     ticket_id: str
+    customer_id: str | None
+    allowed_order_ids: list[str]
+    allowed_tools: list[str]
+    skill_names: list[str]
     messages: list[dict[str, Any]]
     observations: list[dict[str, Any]]
     evidence: list[dict[str, Any]]

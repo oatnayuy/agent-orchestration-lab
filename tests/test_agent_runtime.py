@@ -183,6 +183,36 @@ class AgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(validation), 1)
         self.assertFalse(validation[0]["succeeded"])
 
+    async def test_repeated_identical_tool_failure_stops_without_third_model_call(self) -> None:
+        failure = ToolExecutionResult(
+            observation="工具 get_ticket 调用失败：数据库不可用。",
+            executed=True,
+            succeeded=False,
+        )
+        chat = FakeChat(
+            [
+                tool_call_response("get_ticket", {"ticket_id": "T-FAIL"}, "fail-1"),
+                tool_call_response("get_ticket", {"ticket_id": "T-FAIL"}, "fail-2"),
+            ]
+        )
+        spec = AgentSpec(
+            name="failure_guard",
+            description="失败保护",
+            system_prompt="先查询工单",
+            allowed_tools=frozenset({"get_ticket"}),
+        )
+        graph = build_agent_subgraph(
+            spec,
+            chat_fn=chat,
+            tool_executor=FakeToolExecutor({"get_ticket": failure}),
+        ).compile()
+
+        result = await graph.ainvoke(initial_agent_state(spec, "run-fail", "T-FAIL"))
+
+        self.assertEqual(result["result"]["status"], "stopped")
+        self.assertEqual(result["metrics"]["stop_reason"], "repeated_tool_failure")
+        self.assertEqual(len(chat.calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from runtime.mcp_client import guarded_execute_tool, mcp_to_openai_tools
+from runtime.mcp_client import MCPToolExecutor, guarded_execute_tool, mcp_to_openai_tools
 from runtime.tool_policy import ToolPolicy
 
 
@@ -61,6 +61,29 @@ class MCPClientTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(execution.succeeded)
         self.assertEqual(session.calls[0][1]["operation_id"], "op-123")
+
+    async def test_runtime_executor_applies_session_resource_scope(self) -> None:
+        session = FakeSession()
+        tool = SimpleNamespace(
+            name="get_customer",
+            description="查询客户",
+            inputSchema={"type": "object", "properties": {"customer_id": {"type": "string"}}},
+        )
+        executor = MCPToolExecutor(session, [tool])
+
+        result = await executor.execute(
+            "get_customer",
+            {"customer_id": "C-OTHER"},
+            {
+                "ticket_id": "T-PIPELINE",
+                "customer_id": "C-PIPELINE",
+                "allowed_tools": ["get_customer"],
+                "allowed_order_ids": [],
+            },
+        )
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(session.calls, [])
 
 
 if __name__ == "__main__":

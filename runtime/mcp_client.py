@@ -27,6 +27,53 @@ class ToolExecutionResult:
     succeeded: bool
 
 
+class MCPToolExecutor:
+    """把一个已初始化的 MCP Session 适配为共享 Agent Runtime 工具执行器。"""
+
+    def __init__(
+        self,
+        session: Any,
+        mcp_tools: Iterable[Any],
+        *,
+        audit: AuditLogger | None = None,
+        timeout_seconds: float = 8.0,
+    ) -> None:
+        self._session = session
+        self._schemas = mcp_to_openai_tools(mcp_tools)
+        self._audit = audit
+        self._timeout_seconds = timeout_seconds
+
+    def schemas(self, allowed_tools: frozenset[str]) -> list[dict[str, Any]]:
+        return [
+            schema
+            for schema in self._schemas
+            if schema.get("function", {}).get("name") in allowed_tools
+        ]
+
+    async def execute(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        state: dict[str, Any],
+    ) -> ToolExecutionResult:
+        order_ids = state.get("allowed_order_ids")
+        policy = ToolPolicy(
+            allowed_tools=frozenset(state.get("allowed_tools", [])),
+            required_ticket_id=state.get("ticket_id"),
+            required_customer_id=state.get("customer_id"),
+            allowed_order_ids=frozenset(order_ids) if order_ids is not None else None,
+        )
+        return await guarded_execute_tool(
+            self._session,
+            tool_name,
+            arguments,
+            policy=policy,
+            audit=self._audit,
+            auto_approve=True,
+            timeout_seconds=self._timeout_seconds,
+        )
+
+
 def mcp_to_openai_tools(mcp_tools: Iterable[Any]) -> list[dict[str, Any]]:
     schemas: list[dict[str, Any]] = []
     for tool in mcp_tools:
