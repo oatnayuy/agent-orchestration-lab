@@ -1,129 +1,162 @@
-"""客服 specialist 交接图。"""
+"""技术、账务与挽留专家通过结构化 HandoffPacket 自主交接。"""
 from __future__ import annotations
 
-from typing import Any
+from operator import add
+from typing import Annotated, Any, Awaitable, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command
 
-from agents.pipeline import draft_node, load_context_node, review_node, triage_node
-from agents.state import SupportState, trace_entry
-from runtime.skills import load_skill_bundle, select_skill_names
+from agents.state import trace_entry
+from domain.models import HandoffPacket
+from runtime.agent_spec import AgentSpec
+from runtime.skills import load_skill_bundle
 
-AGENT_LABELS = {
-    "triage": "分诊",
-    "billing_specialist": "账务专家",
-    "technical_specialist": "技术专家",
-    "security_specialist": "安全专家",
-    "retention_specialist": "留存专家",
-    "reply_writer": "回复撰写",
-    "reviewer": "质检",
+RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
+ALLOWED_HANDOFFS = {
+    "technical_specialist": frozenset({"billing_specialist", "retention_specialist"}),
+    "billing_specialist": frozenset({"technical_specialist", "retention_specialist"}),
+    "retention_specialist": frozenset(),
 }
 
-CATEGORY_LABELS = {
-    "billing": "账务",
-    "technical": "技术",
-    "security": "安全",
-    "retention": "留存",
-    "general": "通用",
-}
 
-ALLOWED_HANDOFFS: dict[str, set[str]] = {
-    "triage": {"billing_specialist", "technical_specialist", "security_specialist", "retention_specialist"},
-    "billing_specialist": {"reply_writer"},
-    "technical_specialist": {"reply_writer"},
-    "security_specialist": {"reply_writer"},
-    "retention_specialist": {"reply_writer"},
-    "reply_writer": {"reviewer"},
-    "reviewer": set(),
+class InvalidHandoffError(ValueError):
+    """Agent 请求了不在拓扑白名单中的交接。"""
+
+
+class HandoffState(TypedDict, total=False):
+    run_id: str
+    mode: str
+    scenario: str
+    ticket_id: str
+    active_agent: str
+    evidence: list[dict[str, Any]]
+    handoff_packet: dict[str, Any] | None
+    handoff_count: int
+    visited_edges: list[str]
+    result: dict[str, Any] | None
+    trace: Annotated[list[dict[str, str]], add]
+
+
+def _spec(
+    name: str,
+    description: str,
+    instruction: str,
+    skill_name: str,
+    tools: frozenset[str],
+) -> AgentSpec:
+    bundle = load_skill_bundle([skill_name])
+    return AgentSpec(
+        name=name,
+        description=description,
+        system_prompt=(
+            f"{instruction}\n需要其他领域时输出 status=handoff 和 handoff.to_agent、facts、"
+            f"evidence、unresolved_work、reason。\n\nSkill：\n\n{bundle.prompt}"
+        ),
+        skill_names=(skill_name,),
+        allowed_tools=tools,
+        denied_tools=frozenset(
+            {"append_internal_note", "draft_refund_request", "mark_ticket_escalated"}
+        ),
+        temperature=0.0,
+    )
+
+
+SPECS = {
+    "technical_specialist": _spec(
+        "technical_specialist",
+        "技术支持专家",
+        "调查套餐升级后功能未生效问题。",
+        "technical-support",
+        frozenset({"get_ticket", "get_customer", "get_subscription", "search_similar_tickets"}),
+    ),
+    "billing_specialist": _spec(
+        "billing_specialist",
+        "账务专家",
+        "核验升级订单、扣费和退款资格，不执行写操作。",
+        "refund-policy",
+        frozenset({"get_ticket", "get_customer", "list_customer_orders"}),
+    ),
+    "retention_specialist": _spec(
+        "retention_specialist",
+        "订阅挽留专家",
+        "在技术和账务事实明确后处理取消续费诉求。",
+        "retention",
+        frozenset({"get_ticket", "get_customer", "get_subscription"}),
+    ),
 }
 
 
 def validate_handoff_target(current_agent: str, target_agent: str) -> None:
-    allowed = ALLOWED_HANDOFFS.get(current_agent, set())
-    if target_agent not in allowed:
-        raise ValueError(f"{current_agent} 不能交接给 {target_agent}；允许目标：{sorted(allowed)}")
+    if target_agent not in ALLOWED_HANDOFFS.get(current_agent, frozenset()):
+        raise InvalidHandoffError(f"不允许交接: {current_agent} -> {target_agent}")
 
 
-def handoff_command(
-    *,
-    current_agent: str,
-    target_agent: str,
-    update: dict[str, Any] | None = None,
-    reason: str = "",
-) -> Command:
-    validate_handoff_target(current_agent, target_agent)
-    patch = dict(update or {})
-    patch["trace"] = [
-        *list(patch.get("trace") or []),
-        trace_entry(_agent_label(current_agent), f"交接->{_agent_label(target_agent)}", reason),
-    ]
-    return Command(update=patch, goto=target_agent)
-
-
-def triage_handoff_node(state: SupportState) -> Command:
-    patch = triage_node(state)
-    category = patch.get("category", "general")
-    target = {
-        "billing": "billing_specialist",
-        "technical": "technical_specialist",
-        "security": "security_specialist",
-    }.get(category, "retention_specialist")
-    return handoff_command(current_agent="triage", target_agent=target, update=patch, reason=_category_label(str(category)))
-
-
-def specialist_node(name: str, category: str):
-    def node(state: SupportState) -> Command:
-        selected_category = str(state.get("category") or category)
-        risk_level = str(state.get("risk_level") or ("high" if selected_category == "security" else "low"))
-        bundle = load_skill_bundle(select_skill_names(selected_category, risk_level))
-        return handoff_command(
-            current_agent=name,
-            target_agent="reply_writer",
-            update={
-                "category": selected_category,
-                "skill_names": bundle.names,
-                "skill_instructions": bundle.prompt,
-                "allowed_tools": sorted(bundle.allowed_tools),
-                "policy_notes": [
-                    f"{skill_name}: {description}"
-                    for skill_name, description in zip(bundle.names, bundle.descriptions, strict=True)
-                ],
-            },
-            reason=f"{_category_label(selected_category)}上下文已准备",
+def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
+    async def specialist_node(state: HandoffState) -> dict[str, Any]:
+        current = state.get("active_agent", "technical_specialist")
+        if current not in SPECS:
+            raise InvalidHandoffError(f"未知专家: {current}")
+        spec = SPECS[current]
+        response = await role_runner(
+            spec=spec,
+            run_id=state["run_id"],
+            ticket_id=state["ticket_id"],
+            task="处理当前领域问题，必要时发起结构化交接",
+            verified_evidence=list(state.get("evidence", [])),
+            handoff_packet=state.get("handoff_packet"),
+            session_id=f"{state['run_id']}:{current}:handoff:{int(state.get('handoff_count', 0))}",
         )
+        result = dict(response.get("result") or {})
+        evidence = list(
+            response.get("evidence") or result.get("evidence") or state.get("evidence", [])
+        )
+        if result.get("status") != "handoff":
+            return {
+                "result": result,
+                "evidence": evidence,
+                "trace": [trace_entry(current, "完成")],
+            }
 
-    return node
+        if int(state.get("handoff_count", 0)) >= max_handoffs:
+            return {
+                "result": {
+                    **result,
+                    "status": "stopped",
+                    "internal_note": "达到 Handoff 上限，停止继续交接。",
+                },
+                "trace": [trace_entry(current, "停止", "达到 Handoff 上限")],
+            }
+        raw = result.get("handoff") or {}
+        target = str(raw.get("to_agent", ""))
+        validate_handoff_target(current, target)
+        edge = f"{current}->{target}"
+        if edge in state.get("visited_edges", []):
+            raise InvalidHandoffError(f"检测到重复交接边: {edge}")
 
+        packet = HandoffPacket(
+            from_agent=current,
+            to_agent=target,
+            ticket_id=state["ticket_id"],
+            facts=tuple(raw.get("facts") or ()),
+            evidence=tuple(raw.get("evidence") or evidence),
+            unresolved_work=tuple(str(item) for item in raw.get("unresolved_work") or ()),
+            reason=str(raw.get("reason") or "需要下一领域专家"),
+        )
+        return {
+            "active_agent": target,
+            "handoff_packet": packet.to_dict(),
+            "handoff_count": int(state.get("handoff_count", 0)) + 1,
+            "visited_edges": [*state.get("visited_edges", []), edge],
+            "evidence": evidence,
+            "trace": [trace_entry(current, "交接", target)],
+        }
 
-def reply_writer_node(state: SupportState) -> Command:
-    patch = draft_node(state)
-    return handoff_command(current_agent="reply_writer", target_agent="reviewer", update=patch, reason="草稿已准备")
-
-
-def reviewer_node(state: SupportState) -> dict[str, Any]:
-    return review_node(state)
-
-
-def build_handoff_graph():
-    graph = StateGraph(SupportState)
-    graph.add_node("context", load_context_node)
-    graph.add_node("triage", triage_handoff_node, destinations=tuple(ALLOWED_HANDOFFS["triage"]))
-    graph.add_node("billing_specialist", specialist_node("billing_specialist", "billing"), destinations=("reply_writer",))
-    graph.add_node("technical_specialist", specialist_node("technical_specialist", "technical"), destinations=("reply_writer",))
-    graph.add_node("security_specialist", specialist_node("security_specialist", "security"), destinations=("reply_writer",))
-    graph.add_node("retention_specialist", specialist_node("retention_specialist", "retention"), destinations=("reply_writer",))
-    graph.add_node("reply_writer", reply_writer_node, destinations=("reviewer",))
-    graph.add_node("reviewer", reviewer_node)
-    graph.add_edge(START, "context")
-    graph.add_edge("context", "triage")
-    graph.add_edge("reviewer", END)
+    graph = StateGraph(HandoffState)
+    graph.add_node("specialist", specialist_node)
+    graph.add_edge(START, "specialist")
+    graph.add_conditional_edges(
+        "specialist",
+        lambda state: "done" if state.get("result") is not None else "continue",
+        {"continue": "specialist", "done": END},
+    )
     return graph.compile()
-
-
-def _agent_label(agent: str) -> str:
-    return AGENT_LABELS.get(agent, agent)
-
-
-def _category_label(category: str) -> str:
-    return CATEGORY_LABELS.get(category, category)
