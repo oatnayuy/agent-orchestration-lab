@@ -1,202 +1,176 @@
-"""标准客服工单处理的固定 SOP 图。"""
+"""标准退款场景：固定 evidence → policy → writer → reviewer 多 Agent SOP。"""
 from __future__ import annotations
 
-from typing import Any
+from operator import add
+from typing import Annotated, Any, Awaitable, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from agents.reviewers import build_fallback_result, review_support_result
-from agents.state import NodeFn, SupportState, evidence_item, trace_entry
-from runtime.skills import load_skill_bundle, select_skill_names
+from agents.state import trace_entry
+from runtime.agent_spec import AgentSpec
+from runtime.skills import load_skill_bundle
 
-CATEGORY_LABELS = {
-    "billing": "账务",
-    "security": "安全",
-    "technical": "技术",
-    "retention": "留存",
-    "general": "通用",
-}
-
-PRIORITY_LABELS = {
-    "low": "低",
-    "normal": "普通",
-    "high": "高",
-    "urgent": "紧急",
-}
-
-RISK_LABELS = {
-    "low": "低风险",
-    "medium": "中风险",
-    "high": "高风险",
-}
+RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 
 
-def load_context_node(state: SupportState) -> dict[str, Any]:
-    ticket_id = state["ticket_id"]
-    ticket = state.get("ticket") or {
-        "id": ticket_id,
-        "customer_id": "unknown",
-        "subject": "客服请求",
-        "body": "",
-        "category": "general",
-        "priority": "normal",
-    }
-    evidence = list(state.get("evidence", [])) or [
-        evidence_item("ticket", ticket_id, ticket.get("subject", "")),
-    ]
-    return {
-        "ticket": ticket,
-        "evidence": evidence,
-        "trace": [trace_entry("上下文", "已加载", ticket_id)],
-    }
+class PipelineState(TypedDict, total=False):
+    run_id: str
+    mode: str
+    scenario: str
+    ticket_id: str
+    evidence: list[dict[str, Any]]
+    agent_results: dict[str, dict[str, Any]]
+    result: dict[str, Any] | None
+    review: dict[str, Any] | None
+    revision_count: int
+    metrics: dict[str, Any]
+    trace: Annotated[list[dict[str, str]], add]
 
 
-def triage_node(state: SupportState) -> dict[str, Any]:
-    ticket = state.get("ticket") or {}
-    text = f"{ticket.get('subject', '')} {ticket.get('body', '')}".lower()
-    category = str(ticket.get("category") or _classify_category(text))
-    priority = str(ticket.get("priority") or _priority_for(category, text))
-    risk_level = _risk_for(category, text)
-    return {
-        "category": category,
-        "priority": priority,
-        "risk_level": risk_level,
-        "trace": [
-            trace_entry(
-                "分诊",
-                "已分类",
-                f"{_category_label(category)}/{_priority_label(priority)}/{_risk_label(risk_level)}",
-            )
-        ],
-    }
-
-
-def load_skills_node(state: SupportState) -> dict[str, Any]:
-    category = state.get("category", "general")
-    risk = state.get("risk_level", "low")
-    bundle = load_skill_bundle(select_skill_names(category, risk))
-    return {
-        "skill_names": bundle.names,
-        "skill_instructions": bundle.prompt,
-        "allowed_tools": sorted(bundle.allowed_tools),
-        "policy_notes": [
-            f"{name}: {description}"
-            for name, description in zip(bundle.names, bundle.descriptions, strict=True)
-        ],
-        "trace": [trace_entry("技能", "已加载", ", ".join(bundle.names))],
-    }
-
-
-def draft_node(state: SupportState) -> dict[str, Any]:
-    result = build_fallback_result(
-        ticket_id=state["ticket_id"],
-        category=state.get("category", "general"),
-        priority=state.get("priority", "normal"),
-        risk_level=state.get("risk_level", "low"),
-        evidence=list(state.get("evidence", [])),
-        policy_notes=list(state.get("policy_notes", [])),
+def _spec(
+    name: str,
+    description: str,
+    instruction: str,
+    skill_names: tuple[str, ...],
+    tools: frozenset[str],
+) -> AgentSpec:
+    bundle = load_skill_bundle(list(skill_names))
+    return AgentSpec(
+        name=name,
+        description=description,
+        system_prompt=f"{instruction}\n\n必须遵守以下 Skills：\n\n{bundle.prompt}",
+        skill_names=skill_names,
+        allowed_tools=tools,
+        denied_tools=frozenset(
+            {"append_internal_note", "draft_refund_request", "mark_ticket_escalated"}
+        ),
+        temperature=0.0,
     )
-    return {
-        "result": result,
-        "trace": [trace_entry("撰写", "已起草", _category_label(result["category"]))],
-    }
 
 
-def review_node(state: SupportState) -> dict[str, Any]:
-    review = review_support_result(state.get("result"))
-    result = dict(state.get("result") or {})
-    result["quality_review"] = review
-    return {
-        "result": result,
-        "review": review,
-        "trace": [trace_entry("质检", "通过" if review["approved"] else "退回", "；".join(review["issues"]))],
-    }
+EVIDENCE_SPEC = _spec(
+    "evidence_agent",
+    "退款事实核验",
+    "读取目标工单、客户和订单，输出已验证证据及缺口。",
+    ("evidence-verification",),
+    frozenset({"get_ticket", "get_customer", "list_customer_orders"}),
+)
+POLICY_SPEC = _spec(
+    "policy_agent",
+    "退款政策判断",
+    "只依据上游证据判断是否可建议退款草稿以及审批要求。",
+    ("refund-review",),
+    frozenset(),
+)
+WRITER_SPEC = _spec(
+    "writer_agent",
+    "客服回复起草",
+    "将事实和政策结论写成客户回复与内部备注，不执行写操作。",
+    ("support-reply-style",),
+    frozenset(),
+)
+REVIEWER_SPEC = _spec(
+    "reviewer_agent",
+    "回复质检",
+    "检查证据引用、退款承诺和审批边界，返回 review.approved 与 issues。",
+    ("refund-review", "support-reply-style"),
+    frozenset(),
+)
 
 
-def revise_node(state: SupportState) -> dict[str, Any]:
-    result = dict(state.get("result") or {})
-    issues = (state.get("review") or {}).get("issues", [])
-    reply = result.get("customer_reply") or "感谢联系支持团队。"
-    result["customer_reply"] = (
-        reply.replace("issued your refund", "将退款申请提交审批")
-        .replace("refunded your payment", "将退款申请提交审批")
-        .replace("已经退款", "将退款申请提交审批")
-        .replace("已完成退款", "将退款申请提交审批")
-    )
-    result["internal_note"] = (result.get("internal_note") or "") + f" 根据质检意见修订：{'；'.join(issues)}"
-    return {
-        "result": result,
-        "revision_count": state.get("revision_count", 0) + 1,
-        "trace": [trace_entry("修订", "已修订", "；".join(issues))],
-    }
+def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
+    if max_revisions < 0:
+        raise ValueError("max_revisions 不能小于 0")
 
+    async def invoke_role(
+        state: PipelineState,
+        spec: AgentSpec,
+        task: str,
+        phase: str,
+    ) -> dict[str, Any]:
+        revision = int(state.get("revision_count", 0))
+        response = await role_runner(
+            spec=spec,
+            run_id=state["run_id"],
+            ticket_id=state["ticket_id"],
+            task=task,
+            verified_evidence=list(state.get("evidence", [])),
+            context={
+                "agent_results": dict(state.get("agent_results", {})),
+                "review": state.get("review"),
+                "revision_count": revision,
+            },
+            session_id=f"{state['run_id']}:{spec.name}:{phase}:{revision}",
+        )
+        result = dict(response.get("result") or {})
+        evidence = list(
+            response.get("evidence")
+            or result.get("evidence")
+            or state.get("evidence", [])
+        )
+        agent_results = dict(state.get("agent_results", {}))
+        agent_results[f"{spec.name}:{phase}:{revision}"] = result
+        return {
+            "result": result,
+            "evidence": evidence,
+            "agent_results": agent_results,
+        }
 
-def build_pipeline_graph(
-    *,
-    load_context: NodeFn = load_context_node,
-    triage: NodeFn = triage_node,
-    load_skills: NodeFn = load_skills_node,
-    draft: NodeFn = draft_node,
-    review: NodeFn = review_node,
-    revise: NodeFn = revise_node,
-    max_revisions: int = 2,
-):
-    graph = StateGraph(SupportState)
-    graph.add_node("context", load_context)
-    graph.add_node("triage", triage)
-    graph.add_node("skills", load_skills)
-    graph.add_node("writer", draft)
-    graph.add_node("reviewer", review)
-    graph.add_node("reviser", revise)
-    graph.add_edge(START, "context")
-    graph.add_edge("context", "triage")
-    graph.add_edge("triage", "skills")
-    graph.add_edge("skills", "writer")
+    async def evidence_node(state: PipelineState) -> dict[str, Any]:
+        output = await invoke_role(state, EVIDENCE_SPEC, "核验退款工单和关联订单", "evidence")
+        return {
+            "evidence": output["evidence"],
+            "agent_results": output["agent_results"],
+            "trace": [trace_entry(EVIDENCE_SPEC.name, "核验证据")],
+        }
+
+    async def policy_node(state: PipelineState) -> dict[str, Any]:
+        output = await invoke_role(state, POLICY_SPEC, "根据已验证证据判断退款政策", "policy")
+        return {
+            "agent_results": output["agent_results"],
+            "trace": [trace_entry(POLICY_SPEC.name, "判断政策")],
+        }
+
+    async def writer_node(state: PipelineState) -> dict[str, Any]:
+        phase = "revision" if state.get("review") else "draft"
+        task = "根据质检问题修订回复" if phase == "revision" else "起草客户回复和内部备注"
+        output = await invoke_role(state, WRITER_SPEC, task, phase)
+        patch: dict[str, Any] = {
+            "result": output["result"],
+            "agent_results": output["agent_results"],
+            "trace": [trace_entry(WRITER_SPEC.name, task)],
+        }
+        if phase == "revision":
+            patch["revision_count"] = int(state.get("revision_count", 0)) + 1
+        return patch
+
+    async def reviewer_node(state: PipelineState) -> dict[str, Any]:
+        output = await invoke_role(state, REVIEWER_SPEC, "质检当前回复", "review")
+        review = output["result"].get("review") or {
+            "approved": False,
+            "issues": ["缺少结构化质检结论"],
+        }
+        return {
+            "review": review,
+            "agent_results": output["agent_results"],
+            "trace": [trace_entry(REVIEWER_SPEC.name, "质检", str(review.get("approved")))],
+        }
+
+    graph = StateGraph(PipelineState)
+    graph.add_node("evidence", evidence_node)
+    graph.add_node("policy", policy_node)
+    graph.add_node("writer", writer_node)
+    graph.add_node("reviewer", reviewer_node)
+    graph.add_edge(START, "evidence")
+    graph.add_edge("evidence", "policy")
+    graph.add_edge("policy", "writer")
     graph.add_edge("writer", "reviewer")
     graph.add_conditional_edges(
         "reviewer",
         lambda state: "done"
-        if (state.get("review") or {}).get("approved") or state.get("revision_count", 0) >= max_revisions
+        if (state.get("review") or {}).get("approved")
+        or int(state.get("revision_count", 0)) >= max_revisions
         else "revise",
-        {"revise": "reviser", "done": END},
+        {"revise": "writer", "done": END},
     )
-    graph.add_edge("reviser", "reviewer")
     return graph.compile()
-
-
-def _classify_category(text: str) -> str:
-    if any(token in text for token in ("login", "account takeover", "privacy", "unauthorized", "security", "登录", "盗用", "未授权", "隐私", "安全", "邮箱被修改")):
-        return "security"
-    if any(token in text for token in ("refund", "charge", "invoice", "billing", "payment", "退款", "扣费", "发票", "账单", "支付")):
-        return "billing"
-    if any(token in text for token in ("bug", "error", "api", "integration", "故障", "错误", "接口", "集成", "无法")):
-        return "technical"
-    return "general"
-
-
-def _priority_for(category: str, text: str) -> str:
-    if category == "security":
-        return "urgent"
-    if category == "billing" and any(token in text for token in ("duplicate", "重复", "重复扣费")):
-        return "high"
-    return "normal"
-
-
-def _risk_for(category: str, text: str) -> str:
-    if category == "security":
-        return "high"
-    if category == "billing" and any(token in text for token in ("duplicate", "refund", "charge", "重复", "退款", "扣费")):
-        return "medium"
-    return "low"
-
-
-def _category_label(category: str) -> str:
-    return CATEGORY_LABELS.get(category, category)
-
-
-def _priority_label(priority: str) -> str:
-    return PRIORITY_LABELS.get(priority, priority)
-
-
-def _risk_label(risk_level: str) -> str:
-    return RISK_LABELS.get(risk_level, risk_level)
