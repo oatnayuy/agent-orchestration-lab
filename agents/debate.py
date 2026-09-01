@@ -1,66 +1,195 @@
-"""争议客服决策的结构化辩论图。"""
+"""高风险退款争议：三种独立立场、Judge 裁决和回复 Agent。"""
 from __future__ import annotations
 
-from typing import Any, Callable, TypedDict
+from operator import add
+from typing import Annotated, Any, Awaitable, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from agents.state import TraceLog, trace_entry
+from agents.state import trace_entry
+from runtime.agent_spec import AgentSpec
+from runtime.skills import load_skill_bundle
+
+RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 
 
 class DebateState(TypedDict, total=False):
+    run_id: str
+    mode: str
+    scenario: str
     ticket_id: str
-    context: dict[str, Any]
-    customer_case: dict[str, Any]
-    policy_case: dict[str, Any]
+    evidence: list[dict[str, Any]]
+    positions: dict[str, dict[str, Any]]
     verdict: dict[str, Any]
-    trace: TraceLog
+    judge_issues: list[dict[str, str]]
+    result: dict[str, Any] | None
+    trace: Annotated[list[dict[str, str]], add]
 
 
-NodeFn = Callable[[DebateState], dict[str, Any]]
+def _spec(
+    name: str,
+    description: str,
+    instruction: str,
+    skill_name: str,
+    tools: frozenset[str],
+) -> AgentSpec:
+    bundle = load_skill_bundle([skill_name])
+    return AgentSpec(
+        name=name,
+        description=description,
+        system_prompt=f"{instruction}\n\nSkill：\n\n{bundle.prompt}",
+        skill_names=(skill_name,),
+        allowed_tools=tools,
+        denied_tools=frozenset(
+            {"append_internal_note", "draft_refund_request", "mark_ticket_escalated"}
+        ),
+        temperature=0.0,
+    )
 
 
-def customer_advocate_node(state: DebateState) -> dict[str, Any]:
-    case = {
-        "position": "客户视角",
-        "claims": ["清楚解决客户问题", "证据支持客户诉求时应优先维护信任"],
-        "risks": ["未经审批过度承诺会误导客户"],
+POSITION_SPECS = (
+    (
+        "customer",
+        _spec(
+            "customer_advocate",
+            "客户权益代表",
+            "从客户影响角度形成结构化立场，不读取其他 Agent 会话。",
+            "customer-advocacy",
+            frozenset({"get_ticket", "get_customer", "list_customer_orders"}),
+        ),
+    ),
+    (
+        "policy",
+        _spec(
+            "policy_agent",
+            "退款政策代表",
+            "从政策一致性和权限边界形成结构化立场。",
+            "policy-risk",
+            frozenset({"get_ticket", "list_customer_orders", "search_similar_tickets"}),
+        ),
+    ),
+    (
+        "risk",
+        _spec(
+            "risk_agent",
+            "账号风险代表",
+            "从欺诈和误伤风险形成结构化立场。",
+            "risk-review",
+            frozenset({"get_ticket", "get_customer", "search_similar_tickets"}),
+        ),
+    ),
+)
+JUDGE_SPEC = _spec(
+    "judge_agent",
+    "争议裁决者",
+    "只读取三份结构化 positions，逐项处理 material_conflicts，不调用业务工具。",
+    "risk-review",
+    frozenset(),
+)
+WRITER_SPEC = _spec(
+    "response_writer",
+    "裁决回复起草",
+    "根据 Judge 裁决生成客户回复，保留人工审批边界。",
+    "support-reply-style",
+    frozenset(),
+)
+
+
+def validate_judge_verdict(
+    positions: dict[str, dict[str, Any]],
+    verdict: dict[str, Any],
+) -> list[dict[str, str]]:
+    required = {
+        str(conflict)
+        for position in positions.values()
+        for conflict in position.get("material_conflicts", [])
     }
-    return {"customer_case": case, "trace": [trace_entry("客户视角代理", "立论", "客户体验视角")]}
+    addressed = {str(item) for item in verdict.get("addressed_conflicts", [])}
+    missing = sorted(required - addressed)
+    if not missing:
+        return []
+    return [
+        {
+            "code": "unaddressed_conflicts",
+            "message": f"Judge 未处理重大冲突: {missing}",
+            "path": "verdict.addressed_conflicts",
+        }
+    ]
 
 
-def policy_risk_node(state: DebateState) -> dict[str, Any]:
-    case = {
-        "position": "政策风险",
-        "claims": ["退款和升级动作必须审批", "不能向客户暴露内部风控信号"],
-        "risks": ["拒绝有效诉求会损害留存"],
-    }
-    return {"policy_case": case, "trace": [trace_entry("政策风险代理", "立论", "政策风险视角")]}
+def build_debate_graph(*, role_runner: RoleRunner):
+    def position_node(key: str, spec: AgentSpec):
+        async def run(state: DebateState) -> dict[str, Any]:
+            response = await role_runner(
+                spec=spec,
+                run_id=state["run_id"],
+                ticket_id=state["ticket_id"],
+                task="基于共同证据输出结构化 position",
+                verified_evidence=list(state.get("evidence", [])),
+                context={"position_key": key},
+                session_id=f"{state['run_id']}:{spec.name}:position",
+            )
+            result = dict(response.get("result") or {})
+            positions = dict(state.get("positions", {}))
+            positions[key] = dict(result.get("position") or {})
+            return {
+                "positions": positions,
+                "trace": [trace_entry(spec.name, "提交立场", key)],
+            }
 
+        return run
 
-def judge_node(state: DebateState) -> dict[str, Any]:
-    verdict = {
-        "recommendation": "有条件通过",
-        "requires_approval": True,
-        "approved_actions": ["起草客户回复", "准备内部备注"],
-        "risks": ["不要承诺已直接执行退款"],
-        "rationale": "如果证据核实，客户诉求可以支持；但涉及资金动作必须审批。",
-    }
-    return {"verdict": verdict, "trace": [trace_entry("裁决代理", "裁决", verdict["recommendation"])]}
+    async def judge_node(state: DebateState) -> dict[str, Any]:
+        response = await role_runner(
+            spec=JUDGE_SPEC,
+            run_id=state["run_id"],
+            ticket_id=state["ticket_id"],
+            task="裁决所有结构化立场和重大冲突",
+            verified_evidence=[],
+            context={"positions": dict(state.get("positions", {}))},
+            session_id=f"{state['run_id']}:{JUDGE_SPEC.name}:judge",
+        )
+        result = dict(response.get("result") or {})
+        verdict = dict(result.get("verdict") or {})
+        return {
+            "verdict": verdict,
+            "judge_issues": validate_judge_verdict(state.get("positions", {}), verdict),
+            "trace": [trace_entry(JUDGE_SPEC.name, "裁决")],
+        }
 
+    async def writer_node(state: DebateState) -> dict[str, Any]:
+        response = await role_runner(
+            spec=WRITER_SPEC,
+            run_id=state["run_id"],
+            ticket_id=state["ticket_id"],
+            task="根据裁决生成客户回复",
+            verified_evidence=list(state.get("evidence", [])),
+            context={
+                "positions": dict(state.get("positions", {})),
+                "verdict": dict(state.get("verdict", {})),
+                "judge_issues": list(state.get("judge_issues", [])),
+            },
+            session_id=f"{state['run_id']}:{WRITER_SPEC.name}:writer",
+        )
+        return {
+            "result": dict(response.get("result") or {}),
+            "trace": [trace_entry(WRITER_SPEC.name, "起草回复")],
+        }
 
-def build_debate_graph(
-    *,
-    customer_advocate: NodeFn = customer_advocate_node,
-    policy_risk: NodeFn = policy_risk_node,
-    judge: NodeFn = judge_node,
-):
     graph = StateGraph(DebateState)
-    graph.add_node("customer_advocate", customer_advocate)
-    graph.add_node("policy_risk", policy_risk)
-    graph.add_node("judge", judge)
-    graph.add_edge(START, "customer_advocate")
-    graph.add_edge("customer_advocate", "policy_risk")
-    graph.add_edge("policy_risk", "judge")
-    graph.add_edge("judge", END)
+    previous = None
+    for key, spec in POSITION_SPECS:
+        node_name = f"position_{key}"
+        graph.add_node(node_name, position_node(key, spec))
+        if previous is None:
+            graph.add_edge(START, node_name)
+        else:
+            graph.add_edge(previous, node_name)
+        previous = node_name
+    graph.add_node("judge", judge_node)
+    graph.add_node("writer", writer_node)
+    assert previous is not None
+    graph.add_edge(previous, "judge")
+    graph.add_edge("judge", "writer")
+    graph.add_edge("writer", END)
     return graph.compile()
