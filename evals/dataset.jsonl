@@ -1,0 +1,18 @@
+{
+  "ticket_id": "T-1001",
+  "input": "客户反馈重复扣费并要求退款。",
+  "expected": {
+    "category": "billing",
+    "requires_approval": true,
+    "must_include_action": "refund_review"
+  }
+}
+{
+  "ticket_id": "T-2001",
+  "input": "客户反馈未知登录且账单邮箱被修改。",
+  "expected": {
+    "category": "security",
+    "requires_approval": true,
+    "must_include_action": "security_escalation"
+  }
+}
