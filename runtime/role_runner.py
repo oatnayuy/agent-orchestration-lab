@@ -5,6 +5,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from langgraph.types import Command, interrupt
+
 from runtime.agent_runtime import ChatFn, ToolExecutor, build_agent_subgraph, initial_agent_state
 from runtime.agent_spec import AgentSpec
 
@@ -70,10 +72,16 @@ class RuntimeRoleRunner:
             if self.checkpointer is not None
             else builder.compile()
         )
-        return await graph.ainvoke(
+        config = {"configurable": {"thread_id": session_id}}
+        result = await graph.ainvoke(
             state,
-            config={"configurable": {"thread_id": session_id}},
+            config=config,
         )
+        if result.get("__interrupt__"):
+            nested_interrupt = result["__interrupt__"][0]
+            resume = interrupt(nested_interrupt.value)
+            result = await graph.ainvoke(Command(resume=resume), config=config)
+        return result
 
 
 def _scoped_capability_updater(spec: AgentSpec):

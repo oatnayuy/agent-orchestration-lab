@@ -28,11 +28,16 @@ GENERALIST_SPEC = AgentSpec(
 )
 
 
-def initial_single_agent_state(run_id: str, ticket_id: str) -> AgentSessionState:
+def initial_single_agent_state(
+    run_id: str,
+    ticket_id: str,
+    request: str = "",
+) -> AgentSessionState:
     return initial_agent_state(
         GENERALIST_SPEC,
         run_id,
         ticket_id,
+        request=request,
         allowed_tools=frozenset({"get_ticket"}),
     )
 

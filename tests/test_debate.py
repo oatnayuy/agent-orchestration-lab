@@ -24,7 +24,12 @@ class DebateRunner:
             "recommended_actions": [],
             "requires_approval": False,
         }
-        if role == "customer_advocate":
+        if role == "evidence_agent":
+            result["evidence"] = [
+                {"id": "O-DEBATE", "type": "order"},
+                {"id": "C-DEBATE", "type": "customer"},
+            ]
+        elif role == "customer_advocate":
             result["position"] = {
                 "claims": ["客户提供了扣费证据"],
                 "evidence_ids": ["O-DEBATE"],
@@ -87,7 +92,7 @@ class DebateTests(unittest.IsolatedAsyncioTestCase):
                 "mode": "debate",
                 "scenario": "high_risk_refund",
                 "ticket_id": "T-DEBATE",
-                "evidence": evidence,
+                "evidence": [],
                 "positions": {},
                 "trace": [],
             }
@@ -96,15 +101,22 @@ class DebateTests(unittest.IsolatedAsyncioTestCase):
         roles = [call["spec"].name for call in runner.calls]
         self.assertEqual(
             roles,
-            ["customer_advocate", "policy_agent", "risk_agent", "judge_agent", "response_writer"],
+            [
+                "evidence_agent",
+                "customer_advocate",
+                "policy_agent",
+                "risk_agent",
+                "judge_agent",
+                "response_writer",
+            ],
         )
-        for call in runner.calls[:3]:
+        for call in runner.calls[1:4]:
             self.assertEqual(call["verified_evidence"], evidence)
-        self.assertEqual(len({call["session_id"] for call in runner.calls}), 5)
+        self.assertEqual(len({call["session_id"] for call in runner.calls}), 6)
 
-        judge_call = runner.calls[3]
+        judge_call = runner.calls[4]
         self.assertEqual(judge_call["verified_evidence"], [])
-        self.assertEqual(set(judge_call["context"]), {"positions"})
+        self.assertEqual(set(judge_call["context"]), {"request", "positions"})
         self.assertEqual(set(judge_call["context"]["positions"]), {"customer", "policy", "risk"})
         self.assertFalse(judge_call["spec"].allowed_tools)
         self.assertEqual(validate_judge_verdict(result["positions"], result["verdict"]), [])

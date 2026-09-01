@@ -110,6 +110,13 @@ class SupportRepositoryTests(unittest.TestCase):
         _, params = self.connections[0].executions[0]
         self.assertEqual(params, ("C-1001", 50))
 
+    def test_similar_ticket_search_is_scoped_to_customer(self) -> None:
+        self.repository.search_similar_tickets("C-1001", "重复扣费", 5)
+
+        sql, params = self.connections[0].executions[0]
+        self.assertIn("customer_id = %s", sql)
+        self.assertEqual(params, ("C-1001", "%重复扣费%", "%重复扣费%", 5))
+
     def test_append_internal_note_commits_once(self) -> None:
         result = self.repository.append_internal_note("T-1001", "已核验", "op-note-1")
 

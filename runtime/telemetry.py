@@ -50,3 +50,24 @@ def finish_metrics(
     updated["elapsed_ms"] = max(0.0, (time.monotonic() - started_at) * 1000)
     updated["stop_reason"] = stop_reason
     return updated
+
+
+def merge_metrics(
+    current: Mapping[str, Any] | None,
+    addition: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """汇总多个独立 Agent Session 的成本指标，不伪造缺失 Token。"""
+
+    current = current or {}
+    addition = addition or {}
+    merged = empty_metrics()
+    for key in ("model_calls", "tool_calls", "tool_failures", "retries"):
+        merged[key] = int(current.get(key, 0) or 0) + int(addition.get(key, 0) or 0)
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        values = [value for value in (current.get(key), addition.get(key)) if value is not None]
+        merged[key] = sum(int(value) for value in values) if values else None
+    merged["elapsed_ms"] = float(current.get("elapsed_ms", 0.0) or 0.0) + float(
+        addition.get("elapsed_ms", 0.0) or 0.0
+    )
+    merged["stop_reason"] = str(addition.get("stop_reason") or current.get("stop_reason") or "")
+    return merged

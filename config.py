@@ -34,7 +34,7 @@ class SupportOpsSettings:
 
 
 def load_postgres_settings(env: Mapping[str, str] | None = None) -> PostgresSettings:
-    source = env or os.environ
+    source = env if env is not None else os.environ
     return PostgresSettings(
         business_dsn=source.get(
             "SUPPORT_OPS_POSTGRES_DSN",
@@ -48,7 +48,7 @@ def load_postgres_settings(env: Mapping[str, str] | None = None) -> PostgresSett
 
 
 def load_llm_settings(env: Mapping[str, str] | None = None) -> LLMSettings | None:
-    source = env or os.environ
+    source = env if env is not None else os.environ
     api_key = source.get("DEEPSEEK_API_KEY")
     if not api_key:
         return None
@@ -60,7 +60,7 @@ def load_llm_settings(env: Mapping[str, str] | None = None) -> LLMSettings | Non
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> SupportOpsSettings:
-    source = env or os.environ
+    source = env if env is not None else os.environ
     audit_path = Path(source.get("SUPPORT_OPS_AUDIT_LOG", str(PROJECT_ROOT / "logs" / "support_ops_audit.jsonl")))
     return SupportOpsSettings(
         postgres=load_postgres_settings(source),

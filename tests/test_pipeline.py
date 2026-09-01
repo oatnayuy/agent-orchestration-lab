@@ -82,6 +82,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["review"]["approved"])
         self.assertEqual(result["revision_count"], 1)
         self.assertTrue(result["result"]["requires_approval"])
+        self.assertEqual(result["metrics"]["model_calls"], 6)
         for call in runner.calls:
             self.assertFalse(call["spec"].allowed_tools & {"draft_refund_request"})
 

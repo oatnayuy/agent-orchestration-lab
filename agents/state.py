@@ -39,6 +39,7 @@ class AgentSessionState(TypedDict, total=False):
     run_id: str
     agent_name: str
     ticket_id: str
+    request: str
     customer_id: str | None
     allowed_order_ids: list[str]
     allowed_tools: list[str]
@@ -64,6 +65,7 @@ class CaseState(TypedDict, total=False):
     mode: str
     scenario: str
     ticket_id: str
+    request: str
     ticket: dict[str, Any] | None
     customer: dict[str, Any] | None
     orders: list[dict[str, Any]]

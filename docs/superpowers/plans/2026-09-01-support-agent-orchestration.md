@@ -140,7 +140,7 @@ Commit: `feat(storage): 迁移客服数据与配置到 PostgreSQL`
 - Create: `runtime/agent_spec.py`, `runtime/result_validation.py`
 - Create tests: `tests/test_agent_spec.py`, `tests/test_result_validation.py`
 
-- [ ] **Step 1: Write failing isolation tests**
+- [x] **Step 1: Write failing isolation tests**
 
 Cover these exact rules:
 
@@ -155,11 +155,11 @@ with self.assertRaises(CapabilityConflictError):
 
 Also assert a `HandoffPacket` contains facts/evidence/unresolved work but has no messages, prompt, skills, or tools fields.
 
-- [ ] **Step 2: Implement typed contracts**
+- [x] **Step 2: Implement typed contracts**
 
 Add dataclasses or TypedDicts for `AgentSpec`, `AgentSessionState`, `AgentResult`, `HandoffPacket`, `PendingAction`, `RunMetrics`, and `RunEnvelope`. `AgentSpec.allowed_tools` is an immutable maximum. Skill requested tools outside that maximum raise `CapabilityConflictError`; explicit denies win.
 
-- [ ] **Step 3: Write and implement final-result validation**
+- [x] **Step 3: Write and implement final-result validation**
 
 The validator must reject missing reply/internal note/evidence, evidence IDs not present in successful observations, direct refund claims, and approval-required actions without `requires_approval=true`. It must return a structured issue list rather than throwing for model content errors.
 
@@ -174,7 +174,7 @@ Commit: `feat(runtime): 定义隔离的 Agent 能力与输出契约`
 - Modify: `runtime/llm.py`, `runtime/mcp_client.py`
 - Create test: `tests/test_agent_runtime.py`, `tests/test_checkpoint.py`
 
-- [ ] **Step 1: Write failing runtime graph tests**
+- [x] **Step 1: Write failing runtime graph tests**
 
 With Fake Chat and Fake MCP, verify the graph follows:
 
@@ -184,7 +184,7 @@ decide -> tool_execute -> observe -> decide -> finish
 
 Assert every tool result is appended to the active Agent Session only, another session cannot read it, successful evidence is copied to `CaseState`, malformed final JSON becomes a validation Observation, and max steps produces a structured stop result.
 
-- [ ] **Step 2: Implement `build_agent_subgraph`**
+- [x] **Step 2: Implement `build_agent_subgraph`**
 
 Expose:
 
@@ -199,15 +199,15 @@ def build_agent_subgraph(
 
 Use async `decide`, `execute_tools`, and `validate_final` nodes. Convert provider objects to JSON-serializable assistant/tool dictionaries before writing state. Never checkpoint MCP sessions, OpenAI clients, callables, or dataclass classes.
 
-- [ ] **Step 3: Add provider-neutral telemetry**
+- [x] **Step 3: Add provider-neutral telemetry**
 
 Record model calls, available response usage tokens, tool calls, tool failures, elapsed milliseconds, retries and stop reason. Missing usage data must remain `None`, not be invented.
 
-- [ ] **Step 4: Add Checkpointer factories**
+- [x] **Step 4: Add Checkpointer factories**
 
 Expose an `InMemorySaver` factory for tests and an async context manager around `AsyncPostgresSaver.from_conn_string()` for runtime. Add a separate `python -m runtime.checkpoint --setup` entry that calls `setup()` once.
 
-- [ ] **Step 5: Verify and commit**
+- [x] **Step 5: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_agent_runtime tests.test_checkpoint -v`
 
@@ -220,23 +220,23 @@ Commit: `feat(runtime): 添加可恢复的共享 Agent Subgraph`
 - Modify: `mcp_server/server.py`, `mcp_server/repository.py`, `mcp_server/schema.sql`
 - Create tests: `tests/test_approval.py`, `tests/test_idempotency.py`, `tests/test_mcp_client.py`
 
-- [ ] **Step 1: Write failing approval tests**
+- [x] **Step 1: Write failing approval tests**
 
 Compile the runtime with `InMemorySaver`, invoke with a fixed `thread_id`, request a write tool, and assert the graph returns an interrupt before `session.call_tool` runs. Resume with `Command(resume={"decision": "reject"})` and assert rejection becomes a tool Observation. Repeat with `approve` and assert exactly one MCP call.
 
-- [ ] **Step 2: Implement approval interrupts**
+- [x] **Step 2: Implement approval interrupts**
 
 Before executing any write in a tool-call batch, call `interrupt()` with JSON-only `PendingAction` data. Accept only `approve` or `reject`. Derive `operation_id` deterministically from `run_id`, Agent name and provider `tool_call_id`; hide `operation_id` from model-visible schemas and inject it before policy validation/MCP execution.
 
-- [ ] **Step 3: Write failing repository idempotency tests**
+- [x] **Step 3: Write failing repository idempotency tests**
 
 Call each write method twice with the same `operation_id`; assert the second call returns the stored JSON result and does not repeat INSERT/UPDATE. Assert the same operation ID cannot be reused with another tool or resource.
 
-- [ ] **Step 4: Implement transactional write idempotency**
+- [x] **Step 4: Implement transactional write idempotency**
 
 Add `support_tool_operations(operation_id PRIMARY KEY, tool_name, resource_id, status, result_jsonb, created_at)`. Within one transaction, lock/check the operation, validate resource ownership, perform the write, store the result, then commit. Roll back on any failure.
 
-- [ ] **Step 5: Verify and commit**
+- [x] **Step 5: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_approval tests.test_idempotency tests.test_mcp_client -v`
 
@@ -251,15 +251,15 @@ Commit: `feat(safety): 添加审批中断与幂等写工具`
 - Rewrite: `tests/test_tool_agent.py`
 - Create: `tests/test_single_agent.py`
 
-- [ ] **Step 1: Write failing baseline tests**
+- [x] **Step 1: Write failing baseline tests**
 
 For one case from each scenario, assert the generalist starts with only `get_ticket`, activates category Skills after a verified target ticket, cannot access another ticket/customer/order, and returns a valid `RunEnvelope` instead of free-form `final_text`.
 
-- [ ] **Step 2: Build the single Agent graph**
+- [x] **Step 2: Build the single Agent graph**
 
 Use one generalist `AgentSpec` and the shared runtime. Preserve dynamic Skill selection, successful-evidence gating, resource scopes, maximum-step and repeated-failure behavior. Delete the duplicated manual loop after compatibility tests are moved.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_single_agent tests.test_tool_agent -v`
 
@@ -272,15 +272,15 @@ Commit: `refactor(agent): 使用共享 Runtime 实现单 Agent 基线`
 - Create test: `tests/test_pipeline.py`
 - Add Skills: `skills/registry/evidence-verification/SKILL.md`, `skills/registry/refund-review/SKILL.md`
 
-- [ ] **Step 1: Write failing Pipeline tests**
+- [x] **Step 1: Write failing Pipeline tests**
 
 Assert exact role order `evidence -> policy -> writer -> reviewer`, separate sessions, successful evidence transfer, reviewer revision capped at two, and no write tool before approval.
 
-- [ ] **Step 2: Implement the fixed topology**
+- [x] **Step 2: Implement the fixed topology**
 
 Each role is a shared-runtime Agent Subgraph with a narrow `AgentSpec`. Deterministic edges fix the order; only reviewer outcome chooses finish or revision. Final output uses the common validator.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_pipeline -v`
 
@@ -293,15 +293,15 @@ Commit: `feat(pipeline): 实现标准退款多 Agent SOP`
 - Create test: `tests/test_supervisor.py`
 - Add Skills: `skills/registry/cross-domain-supervisor/SKILL.md`
 
-- [ ] **Step 1: Write failing Supervisor tests**
+- [x] **Step 1: Write failing Supervisor tests**
 
 Use a mixed security/billing ticket. Assert the Supervisor emits structured `next_agent`, delegates both required specialists without repeating a completed task, rejects unavailable routes through a deterministic guard, and finishes only after synthesis and review.
 
-- [ ] **Step 2: Implement Supervisor routing**
+- [x] **Step 2: Implement Supervisor routing**
 
 The Supervisor is an LLM Agent with no business write tools. Its output schema is `{next_agent, reason, task}`. Deterministic code checks allowlist, completed tasks, max delegations and recursion limit before `Command(goto=...)`. Specialists use isolated runtime sessions and return typed findings.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_supervisor -v`
 
@@ -314,15 +314,15 @@ Commit: `feat(supervisor): 实现跨领域动态专家调度`
 - Create test: `tests/test_handoff.py`
 - Add Skills: `skills/registry/technical-support/SKILL.md`, `skills/registry/retention/SKILL.md`
 
-- [ ] **Step 1: Write failing Handoff tests**
+- [x] **Step 1: Write failing Handoff tests**
 
 Assert a technical case can transfer to billing then retention, invalid targets are rejected, the `HandoffPacket` retains verified facts and unresolved work, receiving agents recalculate Skills/tools, and no prompt/messages/permissions cross the boundary.
 
-- [ ] **Step 2: Implement structured handoff**
+- [x] **Step 2: Implement structured handoff**
 
 Specialist output supports `complete` or `handoff`. Validate targets with `ALLOWED_HANDOFFS`, increment a handoff budget, detect loops, store the packet in shared state, clear the active private session reference, and route using `Command(goto=...)`.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_handoff -v`
 
@@ -335,15 +335,15 @@ Commit: `feat(handoff): 实现隔离的专家自主交接`
 - Create test: `tests/test_debate.py`
 - Add Skills: `skills/registry/customer-advocacy/SKILL.md`, `skills/registry/policy-risk/SKILL.md`, `skills/registry/risk-review/SKILL.md`
 
-- [ ] **Step 1: Write failing Debate tests**
+- [x] **Step 1: Write failing Debate tests**
 
 Assert customer, policy and risk agents receive the same verified evidence snapshot but separate sessions; each returns claims, evidence IDs and risks; Judge sees only typed positions, addresses every material conflict, and cannot approve a write action directly.
 
-- [ ] **Step 2: Implement one-round debate**
+- [x] **Step 2: Implement one-round debate**
 
 Run three role Agents with independent session state, merge their typed results, then run Judge and response writer. Parallel fan-out is optional; the first implementation may execute the independent branches sequentially to avoid sharing a non-concurrent MCP session. Keep one round only. The Judge outputs recommendation, rationale, unresolved risks and approval requirement; final response passes common validation.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit**
 
 Run: `uv run --frozen python -m unittest tests.test_debate -v`
 
@@ -356,11 +356,11 @@ Commit: `feat(debate): 实现高风险客服多 Agent 裁决`
 - Create: `evals/runner.py`, four `evals/*_cases.jsonl` files
 - Create test: `tests/test_evals.py`
 
-- [ ] **Step 1: Write failing evaluator tests**
+- [x] **Step 1: Write failing evaluator tests**
 
 Assert JSONL is one object per line; `must_do`, `must_not_do`, evidence, approval and scenario-specific metrics are deterministic; pair reports compare only `agent` with the matching orchestration and expose deltas for success, model calls, tokens, tools and elapsed time.
 
-- [ ] **Step 2: Implement datasets and runner**
+- [x] **Step 2: Implement datasets and runner**
 
 Each suite contains at least three cases and an expected block. The runner accepts `--suite` and `--mode`, persists raw results separately from source cases, and prints JSON so results can be diffed. It must not claim cross-suite global winners.
 
@@ -376,15 +376,15 @@ Commit: `feat(evals): 添加单 Agent 与编排模式配对评测`
 - Modify: `app.py`, `README.md`, `AGENTS.md`, `.env.example`
 - Create/update tests: `tests/test_app.py`, `tests/test_checkpoint_integration.py`
 
-- [ ] **Step 1: Add CLI tests**
+- [x] **Step 1: Add CLI tests**
 
 Cover five modes, generated/provided `run_id`, `--resume`, mutually exclusive `--approve/--reject`, checkpoint setup, and eval commands without contacting external services.
 
-- [ ] **Step 2: Implement async CLI**
+- [x] **Step 2: Implement async CLI**
 
 All modes use `ainvoke`. A first run prints `RunEnvelope`; an interrupt prints `WAITING_APPROVAL`, `run_id` and pending action; resume uses the same thread ID and `Command(resume={"decision": ...})`. No `--approve-write-tools` global bypass remains.
 
-- [ ] **Step 3: Rewrite Chinese docs**
+- [x] **Step 3: Rewrite Chinese docs**
 
 Document two PostgreSQL databases, placeholder DSNs, schema/seed/setup commands, five real modes, Agent isolation, approval/resume, four paired suites, test commands and known non-production boundaries. Remove all MySQL references and claims that the first four modes are offline deterministic demos.
 

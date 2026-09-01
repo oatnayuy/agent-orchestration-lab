@@ -42,6 +42,7 @@ def initial_agent_state(
     run_id: str,
     ticket_id: str,
     *,
+    request: str = "",
     verified_evidence: list[dict[str, Any]] | None = None,
     allowed_tools: frozenset[str] | None = None,
 ) -> AgentSessionState:
@@ -59,25 +60,29 @@ def initial_agent_state(
                 "evidence_ids": [str(item["id"]) for item in evidence if item.get("id")],
             }
         )
+    messages = [
+        {"role": "system", "content": spec.system_prompt},
+        {
+            "role": "user",
+            "content": (
+                f"请处理工单 {ticket_id}。所有最终答复必须是 JSON 对象，包含 "
+                "customer_reply、internal_note、evidence、recommended_actions、"
+                "requires_approval。"
+            ),
+        },
+    ]
+    if request:
+        messages.append({"role": "user", "content": f"用户请求：{request}"})
     return {
         "run_id": run_id,
         "agent_name": spec.name,
         "ticket_id": ticket_id,
+        "request": request,
         "customer_id": None,
         "allowed_order_ids": [],
         "allowed_tools": sorted(allowed_tools if allowed_tools is not None else spec.allowed_tools),
         "skill_names": list(spec.skill_names),
-        "messages": [
-            {"role": "system", "content": spec.system_prompt},
-            {
-                "role": "user",
-                "content": (
-                    f"请处理工单 {ticket_id}。所有最终答复必须是 JSON 对象，包含 "
-                    "customer_reply、internal_note、evidence、recommended_actions、"
-                    "requires_approval。"
-                ),
-            },
-        ],
+        "messages": messages,
         "observations": observations,
         "evidence": evidence,
         "step_count": 0,

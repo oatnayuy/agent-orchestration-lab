@@ -38,9 +38,9 @@ def get_subscription(customer_id: str) -> dict | None:
 
 
 @app.tool()
-def search_similar_tickets(query: str, limit: int = 5) -> list[dict]:
+def search_similar_tickets(customer_id: str, query: str, limit: int = 5) -> list[dict]:
     """按主题和正文搜索未删除的相似工单。"""
-    return SupportRepository().search_similar_tickets(query, limit)
+    return SupportRepository().search_similar_tickets(customer_id, query, limit)
 
 
 @app.tool()

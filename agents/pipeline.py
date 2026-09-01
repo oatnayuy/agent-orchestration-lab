@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from agents.state import trace_entry
 from runtime.agent_spec import AgentSpec
 from runtime.skills import load_skill_bundle
+from runtime.telemetry import merge_metrics
 
 RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -18,6 +19,7 @@ class PipelineState(TypedDict, total=False):
     mode: str
     scenario: str
     ticket_id: str
+    request: str
     evidence: list[dict[str, Any]]
     agent_results: dict[str, dict[str, Any]]
     result: dict[str, Any] | None
@@ -78,7 +80,12 @@ REVIEWER_SPEC = _spec(
 )
 
 
-def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
+def build_pipeline_graph(
+    *,
+    role_runner: RoleRunner,
+    max_revisions: int = 2,
+    checkpointer: Any | None = None,
+):
     if max_revisions < 0:
         raise ValueError("max_revisions 不能小于 0")
 
@@ -96,6 +103,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
             task=task,
             verified_evidence=list(state.get("evidence", [])),
             context={
+                "request": state.get("request", ""),
                 "agent_results": dict(state.get("agent_results", {})),
                 "review": state.get("review"),
                 "revision_count": revision,
@@ -114,6 +122,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
             "result": result,
             "evidence": evidence,
             "agent_results": agent_results,
+            "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
         }
 
     async def evidence_node(state: PipelineState) -> dict[str, Any]:
@@ -121,6 +130,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
         return {
             "evidence": output["evidence"],
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(EVIDENCE_SPEC.name, "核验证据")],
         }
 
@@ -128,6 +138,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
         output = await invoke_role(state, POLICY_SPEC, "根据已验证证据判断退款政策", "policy")
         return {
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(POLICY_SPEC.name, "判断政策")],
         }
 
@@ -138,6 +149,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
         patch: dict[str, Any] = {
             "result": output["result"],
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(WRITER_SPEC.name, task)],
         }
         if phase == "revision":
@@ -153,6 +165,7 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
         return {
             "review": review,
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(REVIEWER_SPEC.name, "质检", str(review.get("approved")))],
         }
 
@@ -173,4 +186,4 @@ def build_pipeline_graph(*, role_runner: RoleRunner, max_revisions: int = 2):
         else "revise",
         {"revise": "writer", "done": END},
     )
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

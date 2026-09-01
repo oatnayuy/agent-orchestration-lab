@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from config import load_settings
 
@@ -27,7 +28,11 @@ class PostgresSettingsTests(unittest.TestCase):
         )
 
     def test_defaults_use_local_databases_without_a_password(self) -> None:
-        settings = load_settings({})
+        with patch.dict(
+            "os.environ",
+            {"SUPPORT_OPS_POSTGRES_DSN": "postgresql://unexpected/environment"},
+        ):
+            settings = load_settings({})
 
         self.assertEqual(
             settings.postgres.business_dsn,

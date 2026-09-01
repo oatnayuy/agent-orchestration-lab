@@ -182,6 +182,7 @@ class RunEnvelope:
     result: dict[str, Any] | None = None
     pending_action: dict[str, Any] | None = None
     metrics: RunMetrics = field(default_factory=RunMetrics)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
     trace: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:

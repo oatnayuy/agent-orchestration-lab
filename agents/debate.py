@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from agents.state import trace_entry
 from runtime.agent_spec import AgentSpec
 from runtime.skills import load_skill_bundle
+from runtime.telemetry import merge_metrics
 
 RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -18,11 +19,13 @@ class DebateState(TypedDict, total=False):
     mode: str
     scenario: str
     ticket_id: str
+    request: str
     evidence: list[dict[str, Any]]
     positions: dict[str, dict[str, Any]]
     verdict: dict[str, Any]
     judge_issues: list[dict[str, str]]
     result: dict[str, Any] | None
+    metrics: dict[str, Any]
     trace: Annotated[list[dict[str, str]], add]
 
 
@@ -79,6 +82,13 @@ POSITION_SPECS = (
         ),
     ),
 )
+EVIDENCE_SPEC = _spec(
+    "evidence_agent",
+    "争议证据核验",
+    "在辩论开始前核验目标工单、客户和订单，建立唯一的共同证据快照。",
+    "evidence-verification",
+    frozenset({"get_ticket", "get_customer", "list_customer_orders"}),
+)
 JUDGE_SPEC = _spec(
     "judge_agent",
     "争议裁决者",
@@ -117,7 +127,25 @@ def validate_judge_verdict(
     ]
 
 
-def build_debate_graph(*, role_runner: RoleRunner):
+def build_debate_graph(*, role_runner: RoleRunner, checkpointer: Any | None = None):
+    async def evidence_node(state: DebateState) -> dict[str, Any]:
+        response = await role_runner(
+            spec=EVIDENCE_SPEC,
+            run_id=state["run_id"],
+            ticket_id=state["ticket_id"],
+            task="核验辩论所需的工单、客户和订单，形成共同证据快照",
+            verified_evidence=list(state.get("evidence", [])),
+            context={"request": state.get("request", "")},
+            session_id=f"{state['run_id']}:{EVIDENCE_SPEC.name}:evidence",
+        )
+        result = dict(response.get("result") or {})
+        evidence = list(response.get("evidence") or result.get("evidence") or [])
+        return {
+            "evidence": evidence,
+            "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
+            "trace": [trace_entry(EVIDENCE_SPEC.name, "建立共同证据")],
+        }
+
     def position_node(key: str, spec: AgentSpec):
         async def run(state: DebateState) -> dict[str, Any]:
             response = await role_runner(
@@ -126,7 +154,7 @@ def build_debate_graph(*, role_runner: RoleRunner):
                 ticket_id=state["ticket_id"],
                 task="基于共同证据输出结构化 position",
                 verified_evidence=list(state.get("evidence", [])),
-                context={"position_key": key},
+                context={"request": state.get("request", ""), "position_key": key},
                 session_id=f"{state['run_id']}:{spec.name}:position",
             )
             result = dict(response.get("result") or {})
@@ -134,6 +162,7 @@ def build_debate_graph(*, role_runner: RoleRunner):
             positions[key] = dict(result.get("position") or {})
             return {
                 "positions": positions,
+                "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
                 "trace": [trace_entry(spec.name, "提交立场", key)],
             }
 
@@ -146,7 +175,10 @@ def build_debate_graph(*, role_runner: RoleRunner):
             ticket_id=state["ticket_id"],
             task="裁决所有结构化立场和重大冲突",
             verified_evidence=[],
-            context={"positions": dict(state.get("positions", {}))},
+            context={
+                "request": state.get("request", ""),
+                "positions": dict(state.get("positions", {})),
+            },
             session_id=f"{state['run_id']}:{JUDGE_SPEC.name}:judge",
         )
         result = dict(response.get("result") or {})
@@ -154,6 +186,7 @@ def build_debate_graph(*, role_runner: RoleRunner):
         return {
             "verdict": verdict,
             "judge_issues": validate_judge_verdict(state.get("positions", {}), verdict),
+            "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
             "trace": [trace_entry(JUDGE_SPEC.name, "裁决")],
         }
 
@@ -165,6 +198,7 @@ def build_debate_graph(*, role_runner: RoleRunner):
             task="根据裁决生成客户回复",
             verified_evidence=list(state.get("evidence", [])),
             context={
+                "request": state.get("request", ""),
                 "positions": dict(state.get("positions", {})),
                 "verdict": dict(state.get("verdict", {})),
                 "judge_issues": list(state.get("judge_issues", [])),
@@ -173,23 +207,26 @@ def build_debate_graph(*, role_runner: RoleRunner):
         )
         return {
             "result": dict(response.get("result") or {}),
+            "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
             "trace": [trace_entry(WRITER_SPEC.name, "起草回复")],
         }
 
     graph = StateGraph(DebateState)
+    graph.add_node("evidence", evidence_node)
     previous = None
     for key, spec in POSITION_SPECS:
         node_name = f"position_{key}"
         graph.add_node(node_name, position_node(key, spec))
         if previous is None:
-            graph.add_edge(START, node_name)
+            graph.add_edge("evidence", node_name)
         else:
             graph.add_edge(previous, node_name)
         previous = node_name
+    graph.add_edge(START, "evidence")
     graph.add_node("judge", judge_node)
     graph.add_node("writer", writer_node)
     assert previous is not None
     graph.add_edge(previous, "judge")
     graph.add_edge("judge", "writer")
     graph.add_edge("writer", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

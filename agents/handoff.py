@@ -10,6 +10,7 @@ from agents.state import trace_entry
 from domain.models import HandoffPacket
 from runtime.agent_spec import AgentSpec
 from runtime.skills import load_skill_bundle
+from runtime.telemetry import merge_metrics
 
 RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 ALLOWED_HANDOFFS = {
@@ -28,12 +29,14 @@ class HandoffState(TypedDict, total=False):
     mode: str
     scenario: str
     ticket_id: str
+    request: str
     active_agent: str
     evidence: list[dict[str, Any]]
     handoff_packet: dict[str, Any] | None
     handoff_count: int
     visited_edges: list[str]
     result: dict[str, Any] | None
+    metrics: dict[str, Any]
     trace: Annotated[list[dict[str, str]], add]
 
 
@@ -91,7 +94,12 @@ def validate_handoff_target(current_agent: str, target_agent: str) -> None:
         raise InvalidHandoffError(f"不允许交接: {current_agent} -> {target_agent}")
 
 
-def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
+def build_handoff_graph(
+    *,
+    role_runner: RoleRunner,
+    max_handoffs: int = 3,
+    checkpointer: Any | None = None,
+):
     async def specialist_node(state: HandoffState) -> dict[str, Any]:
         current = state.get("active_agent", "technical_specialist")
         if current not in SPECS:
@@ -103,6 +111,7 @@ def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
             ticket_id=state["ticket_id"],
             task="处理当前领域问题，必要时发起结构化交接",
             verified_evidence=list(state.get("evidence", [])),
+            context={"request": state.get("request", "")},
             handoff_packet=state.get("handoff_packet"),
             session_id=f"{state['run_id']}:{current}:handoff:{int(state.get('handoff_count', 0))}",
         )
@@ -110,10 +119,12 @@ def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
         evidence = list(
             response.get("evidence") or result.get("evidence") or state.get("evidence", [])
         )
+        metrics = merge_metrics(state.get("metrics"), response.get("metrics"))
         if result.get("status") != "handoff":
             return {
                 "result": result,
                 "evidence": evidence,
+                "metrics": metrics,
                 "trace": [trace_entry(current, "完成")],
             }
 
@@ -124,6 +135,7 @@ def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
                     "status": "stopped",
                     "internal_note": "达到 Handoff 上限，停止继续交接。",
                 },
+                "metrics": metrics,
                 "trace": [trace_entry(current, "停止", "达到 Handoff 上限")],
             }
         raw = result.get("handoff") or {}
@@ -148,6 +160,7 @@ def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
             "handoff_count": int(state.get("handoff_count", 0)) + 1,
             "visited_edges": [*state.get("visited_edges", []), edge],
             "evidence": evidence,
+            "metrics": metrics,
             "trace": [trace_entry(current, "交接", target)],
         }
 
@@ -159,4 +172,4 @@ def build_handoff_graph(*, role_runner: RoleRunner, max_handoffs: int = 3):
         lambda state: "done" if state.get("result") is not None else "continue",
         {"continue": "specialist", "done": END},
     )
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

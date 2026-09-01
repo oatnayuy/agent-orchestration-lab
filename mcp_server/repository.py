@@ -78,18 +78,25 @@ class SupportRepository:
         row = self._fetch(sql, (customer_id,), single=True)
         return _normalize_subscription(row) if row else None
 
-    def search_similar_tickets(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+    def search_similar_tickets(
+        self,
+        customer_id: str,
+        query: str,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
         safe_limit = _clamp_limit(limit)
         sql = """
             SELECT id, customer_id, subject, body, status, category, priority,
                    created_at, updated_at, deleted_at
             FROM support_tickets
-            WHERE deleted_at IS NULL AND (subject ILIKE %s OR body ILIKE %s)
+            WHERE customer_id = %s
+              AND deleted_at IS NULL
+              AND (subject ILIKE %s OR body ILIKE %s)
             ORDER BY created_at DESC
             LIMIT %s
         """
         like = f"%{query}%"
-        rows = self._fetch(sql, (like, like, safe_limit))
+        rows = self._fetch(sql, (customer_id, like, like, safe_limit))
         return [_normalize_ticket(row) for row in rows]
 
     def append_internal_note(

@@ -60,6 +60,7 @@ def validate_tool_call(
         normalized = {"customer_id": _required_text(arguments, "customer_id", policy)}
     elif tool_name == "search_similar_tickets":
         normalized = {
+            "customer_id": _required_text(arguments, "customer_id", policy),
             "query": _required_text(arguments, "query", policy),
             "limit": _clamp_limit(arguments.get("limit", 5), policy.max_limit),
         }

@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from agents.state import trace_entry
 from runtime.agent_spec import AgentSpec
 from runtime.skills import load_skill_bundle
+from runtime.telemetry import merge_metrics
 
 RoleRunner = Callable[..., Awaitable[dict[str, Any]]]
 SPECIALIST_NAMES = frozenset({"security_specialist", "billing_specialist"})
@@ -19,6 +20,7 @@ class SupervisorState(TypedDict, total=False):
     mode: str
     scenario: str
     ticket_id: str
+    request: str
     evidence: list[dict[str, Any]]
     completed_agents: list[str]
     agent_results: dict[str, dict[str, Any]]
@@ -26,6 +28,7 @@ class SupervisorState(TypedDict, total=False):
     route: dict[str, Any]
     result: dict[str, Any] | None
     review: dict[str, Any] | None
+    metrics: dict[str, Any]
     trace: Annotated[list[dict[str, str]], add]
 
 
@@ -55,7 +58,7 @@ SUPERVISOR_SPEC = _spec(
     "跨域任务调度",
     "根据已完成任务输出 route.next_agent、reason、task；不要直接处理业务。",
     ("cross-domain-supervisor",),
-    frozenset(),
+    frozenset({"get_ticket"}),
 )
 SECURITY_SPEC = _spec(
     "security_specialist",
@@ -107,7 +110,12 @@ def guard_supervisor_route(
     return guarded
 
 
-def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4):
+def build_supervisor_graph(
+    *,
+    role_runner: RoleRunner,
+    max_delegations: int = 4,
+    checkpointer: Any | None = None,
+):
     async def call_role(
         state: SupervisorState,
         spec: AgentSpec,
@@ -121,6 +129,7 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
             task=task,
             verified_evidence=list(state.get("evidence", [])),
             context={
+                "request": state.get("request", ""),
                 "completed_agents": list(state.get("completed_agents", [])),
                 "agent_results": dict(state.get("agent_results", {})),
                 "route": state.get("route"),
@@ -136,7 +145,12 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
         )
         agent_results = dict(state.get("agent_results", {}))
         agent_results[f"{spec.name}:{int(state.get('delegation_count', 0))}"] = result
-        return {"result": result, "evidence": evidence, "agent_results": agent_results}
+        return {
+            "result": result,
+            "evidence": evidence,
+            "agent_results": agent_results,
+            "metrics": merge_metrics(state.get("metrics"), response.get("metrics")),
+        }
 
     async def supervisor_node(state: SupervisorState) -> dict[str, Any]:
         output = await call_role(state, SUPERVISOR_SPEC, "选择下一位专家或开始合成", "route")
@@ -153,7 +167,9 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
         )
         return {
             "route": route,
+            "evidence": output["evidence"],
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(SUPERVISOR_SPEC.name, "路由", route["next_agent"])],
         }
 
@@ -166,6 +182,7 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
                 "evidence": output["evidence"],
                 "completed_agents": completed,
                 "agent_results": output["agent_results"],
+                "metrics": output["metrics"],
                 "delegation_count": int(state.get("delegation_count", 0)) + 1,
                 "trace": [trace_entry(spec.name, "完成专家任务")],
             }
@@ -177,6 +194,7 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
         return {
             "result": output["result"],
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(SYNTHESIS_SPEC.name, "合成")],
         }
 
@@ -189,6 +207,7 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
         return {
             "review": review,
             "agent_results": output["agent_results"],
+            "metrics": output["metrics"],
             "trace": [trace_entry(REVIEWER_SPEC.name, "质检")],
         }
 
@@ -212,4 +231,4 @@ def build_supervisor_graph(*, role_runner: RoleRunner, max_delegations: int = 4)
     graph.add_edge("billing_specialist", "supervisor")
     graph.add_edge("synthesis", "reviewer")
     graph.add_edge("reviewer", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
