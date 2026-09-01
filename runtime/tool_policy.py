@@ -97,6 +97,9 @@ def validate_tool_call(
     if policy.allowed_order_ids is not None and order_id and order_id not in policy.allowed_order_ids:
         raise ToolPolicyError(f"订单 {order_id} 不在当前工单已查询的订单集合中")
 
+    if risk_tier == "write":
+        normalized["operation_id"] = _required_text(arguments, "operation_id", policy)
+
     return ValidatedToolCall(
         name=tool_name,
         arguments=normalized,

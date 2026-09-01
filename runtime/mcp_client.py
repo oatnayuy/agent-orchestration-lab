@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -27,17 +28,23 @@ class ToolExecutionResult:
 
 
 def mcp_to_openai_tools(mcp_tools: Iterable[Any]) -> list[dict[str, Any]]:
-    return [
-        {
+    schemas: list[dict[str, Any]] = []
+    for tool in mcp_tools:
+        parameters = copy.deepcopy(tool.inputSchema)
+        properties = parameters.get("properties", {})
+        properties.pop("operation_id", None)
+        required = parameters.get("required")
+        if isinstance(required, list):
+            parameters["required"] = [item for item in required if item != "operation_id"]
+        schemas.append({
             "type": "function",
             "function": {
                 "name": tool.name,
                 "description": tool.description or "",
-                "parameters": tool.inputSchema,
+                "parameters": parameters,
             },
-        }
-        for tool in mcp_tools
-    ]
+        })
+    return schemas
 
 
 async def call_mcp_tool_with_timeout(session: Any, tool_name: str, arguments: dict[str, Any], timeout_seconds: float) -> str:

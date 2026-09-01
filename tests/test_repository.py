@@ -111,7 +111,7 @@ class SupportRepositoryTests(unittest.TestCase):
         self.assertEqual(params, ("C-1001", 50))
 
     def test_append_internal_note_commits_once(self) -> None:
-        result = self.repository.append_internal_note("T-1001", "已核验")
+        result = self.repository.append_internal_note("T-1001", "已核验", "op-note-1")
 
         self.assertEqual(result["status"], "created")
         self.assertEqual(self.connections[0].commits, 1)
@@ -123,7 +123,9 @@ class SupportRepositoryTests(unittest.TestCase):
         repository = SupportRepository(lambda: connection)
 
         with self.assertRaisesRegex(ValueError, "不属于同一客户"):
-            repository.draft_refund_request("T-1001", "O-1001", 9900, "重复扣费")
+            repository.draft_refund_request(
+                "T-1001", "O-1001", 9900, "重复扣费", "op-refund-1"
+            )
 
         self.assertEqual(connection.commits, 0)
         self.assertEqual(connection.rollbacks, 1)

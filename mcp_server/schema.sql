@@ -75,3 +75,13 @@ CREATE INDEX IF NOT EXISTS idx_support_refunds_ticket_id
 
 CREATE INDEX IF NOT EXISTS idx_support_refunds_order_id
   ON support_refund_requests(order_id);
+
+CREATE TABLE IF NOT EXISTS support_tool_operations (
+  operation_id VARCHAR(80) PRIMARY KEY,
+  tool_name VARCHAR(80) NOT NULL,
+  resource_id VARCHAR(160) NOT NULL,
+  status VARCHAR(24) NOT NULL CHECK (status IN ('started', 'completed')),
+  result_jsonb JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  completed_at TIMESTAMPTZ
+);

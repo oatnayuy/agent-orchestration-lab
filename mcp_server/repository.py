@@ -1,6 +1,7 @@
 """客服运营 PostgreSQL 仓储层。"""
 from __future__ import annotations
 
+import json
 from typing import Any, Callable
 
 from config import PostgresSettings, load_postgres_settings
@@ -91,10 +92,24 @@ class SupportRepository:
         rows = self._fetch(sql, (like, like, safe_limit))
         return [_normalize_ticket(row) for row in rows]
 
-    def append_internal_note(self, ticket_id: str, note: str) -> dict[str, Any]:
+    def append_internal_note(
+        self,
+        ticket_id: str,
+        note: str,
+        operation_id: str,
+    ) -> dict[str, Any]:
         connection = self._connection_factory()
         try:
             with connection.cursor() as cursor:
+                replay = self._begin_operation(
+                    cursor,
+                    operation_id,
+                    "append_internal_note",
+                    ticket_id,
+                )
+                if replay is not None:
+                    connection.commit()
+                    return replay
                 ticket = self._locked_ticket(cursor, ticket_id)
                 if ticket is None:
                     raise ValueError(f"工单不存在: {ticket_id}")
@@ -102,8 +117,10 @@ class SupportRepository:
                     "INSERT INTO support_case_notes (ticket_id, note) VALUES (%s, %s)",
                     (ticket_id, note),
                 )
+                result = {"ticket_id": ticket_id, "status": "created"}
+                self._finish_operation(cursor, operation_id, result)
             connection.commit()
-            return {"ticket_id": ticket_id, "status": "created"}
+            return result
         except Exception:
             connection.rollback()
             raise
@@ -116,10 +133,20 @@ class SupportRepository:
         order_id: str,
         amount_cents: int,
         reason: str,
+        operation_id: str,
     ) -> dict[str, Any]:
         connection = self._connection_factory()
         try:
             with connection.cursor() as cursor:
+                replay = self._begin_operation(
+                    cursor,
+                    operation_id,
+                    "draft_refund_request",
+                    f"{ticket_id}:{order_id}",
+                )
+                if replay is not None:
+                    connection.commit()
+                    return replay
                 ticket = self._locked_ticket(cursor, ticket_id)
                 if ticket is None:
                     raise ValueError(f"工单不存在: {ticket_id}")
@@ -140,23 +167,39 @@ class SupportRepository:
                     """,
                     (ticket_id, order_id, int(amount_cents), reason),
                 )
+                result = {
+                    "ticket_id": ticket_id,
+                    "order_id": order_id,
+                    "amount_cents": int(amount_cents),
+                    "status": "drafted",
+                }
+                self._finish_operation(cursor, operation_id, result)
             connection.commit()
-            return {
-                "ticket_id": ticket_id,
-                "order_id": order_id,
-                "amount_cents": int(amount_cents),
-                "status": "drafted",
-            }
+            return result
         except Exception:
             connection.rollback()
             raise
         finally:
             connection.close()
 
-    def mark_ticket_escalated(self, ticket_id: str, reason: str) -> dict[str, Any]:
+    def mark_ticket_escalated(
+        self,
+        ticket_id: str,
+        reason: str,
+        operation_id: str,
+    ) -> dict[str, Any]:
         connection = self._connection_factory()
         try:
             with connection.cursor() as cursor:
+                replay = self._begin_operation(
+                    cursor,
+                    operation_id,
+                    "mark_ticket_escalated",
+                    ticket_id,
+                )
+                if replay is not None:
+                    connection.commit()
+                    return replay
                 ticket = self._locked_ticket(cursor, ticket_id)
                 if ticket is None:
                     raise ValueError(f"工单不存在: {ticket_id}")
@@ -168,8 +211,10 @@ class SupportRepository:
                     """,
                     (reason, ticket_id),
                 )
+                result = {"ticket_id": ticket_id, "status": "escalated", "reason": reason}
+                self._finish_operation(cursor, operation_id, result)
             connection.commit()
-            return {"ticket_id": ticket_id, "status": "escalated", "reason": reason}
+            return result
         except Exception:
             connection.rollback()
             raise
@@ -188,6 +233,58 @@ class SupportRepository:
             (ticket_id,),
         )
         return cursor.fetchone()
+
+    @staticmethod
+    def _begin_operation(
+        cursor: Any,
+        operation_id: str,
+        tool_name: str,
+        resource_id: str,
+    ) -> dict[str, Any] | None:
+        operation_id = str(operation_id).strip()
+        if not operation_id:
+            raise ValueError("operation_id 不能为空")
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (operation_id,),
+        )
+        cursor.execute(
+            """
+            SELECT tool_name, resource_id, status, result_jsonb
+            FROM support_tool_operations
+            WHERE operation_id = %s
+            FOR UPDATE
+            """,
+            (operation_id,),
+        )
+        existing = cursor.fetchone()
+        if existing is not None:
+            if existing["tool_name"] != tool_name or existing["resource_id"] != resource_id:
+                raise ValueError("operation_id 已用于其他工具或资源")
+            if existing["status"] != "completed" or existing["result_jsonb"] is None:
+                raise RuntimeError("operation_id 存在未完成记录")
+            stored = existing["result_jsonb"]
+            return json.loads(stored) if isinstance(stored, str) else dict(stored)
+        cursor.execute(
+            """
+            INSERT INTO support_tool_operations
+                (operation_id, tool_name, resource_id, status)
+            VALUES (%s, %s, %s, 'started')
+            """,
+            (operation_id, tool_name, resource_id),
+        )
+        return None
+
+    @staticmethod
+    def _finish_operation(cursor: Any, operation_id: str, result: dict[str, Any]) -> None:
+        cursor.execute(
+            """
+            UPDATE support_tool_operations
+            SET status = 'completed', result_jsonb = %s::jsonb, completed_at = CURRENT_TIMESTAMP
+            WHERE operation_id = %s
+            """,
+            (json.dumps(result, ensure_ascii=False, default=str), operation_id),
+        )
 
     def _fetch(self, sql: str, params: tuple[Any, ...], single: bool = False):
         connection = self._connection_factory()

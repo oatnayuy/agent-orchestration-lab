@@ -44,21 +44,33 @@ def search_similar_tickets(query: str, limit: int = 5) -> list[dict]:
 
 
 @app.tool()
-def append_internal_note(ticket_id: str, note: str) -> dict:
+def append_internal_note(ticket_id: str, note: str, operation_id: str) -> dict:
     """追加内部备注；客户端策略应要求审批。"""
-    return SupportRepository().append_internal_note(ticket_id, note)
+    return SupportRepository().append_internal_note(ticket_id, note, operation_id)
 
 
 @app.tool()
-def draft_refund_request(ticket_id: str, order_id: str, amount_cents: int, reason: str) -> dict:
+def draft_refund_request(
+    ticket_id: str,
+    order_id: str,
+    amount_cents: int,
+    reason: str,
+    operation_id: str,
+) -> dict:
     """创建退款申请草稿；不会执行真实退款。"""
-    return SupportRepository().draft_refund_request(ticket_id, order_id, amount_cents, reason)
+    return SupportRepository().draft_refund_request(
+        ticket_id,
+        order_id,
+        amount_cents,
+        reason,
+        operation_id,
+    )
 
 
 @app.tool()
-def mark_ticket_escalated(ticket_id: str, reason: str) -> dict:
+def mark_ticket_escalated(ticket_id: str, reason: str, operation_id: str) -> dict:
     """标记工单已升级；客户端策略应要求审批。"""
-    return SupportRepository().mark_ticket_escalated(ticket_id, reason)
+    return SupportRepository().mark_ticket_escalated(ticket_id, reason, operation_id)
 
 
 if __name__ == "__main__":
