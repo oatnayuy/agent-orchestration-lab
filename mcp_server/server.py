@@ -10,7 +10,7 @@ from mcp_server.repository import SupportRepository
 
 load_dotenv()
 
-app = FastMCP("support-ops-mysql-server")
+app = FastMCP("support-ops-postgres-server")
 
 
 @app.tool()

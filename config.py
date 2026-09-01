@@ -14,14 +14,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 @dataclass(frozen=True)
-class MySQLSettings:
-    host: str
-    port: int
-    user: str
-    password: str
-    database: str
-    charset: str = "utf8mb4"
-    connect_timeout: int = 5
+class PostgresSettings:
+    business_dsn: str
+    checkpoint_dsn: str
 
 
 @dataclass(frozen=True)
@@ -33,22 +28,21 @@ class LLMSettings:
 
 @dataclass(frozen=True)
 class SupportOpsSettings:
-    mysql: MySQLSettings
+    postgres: PostgresSettings
     llm: LLMSettings | None
     audit_log_path: Path
 
 
-def load_mysql_settings(env: Mapping[str, str] | None = None) -> MySQLSettings:
+def load_postgres_settings(env: Mapping[str, str] | None = None) -> PostgresSettings:
     source = env or os.environ
-    return MySQLSettings(
-        host=source.get("SUPPORT_OPS_MYSQL_HOST", source.get("MYSQL_HOST", "127.0.0.1")),
-        port=int(source.get("SUPPORT_OPS_MYSQL_PORT", source.get("MYSQL_PORT", "3306"))),
-        user=source.get("SUPPORT_OPS_MYSQL_USER", source.get("MYSQL_USER", "root")),
-        password=source.get("SUPPORT_OPS_MYSQL_PASSWORD", source.get("MYSQL_PASSWORD", "")),
-        database=source.get("SUPPORT_OPS_MYSQL_DATABASE", source.get("MYSQL_DATABASE", "support_ops")),
-        charset=source.get("SUPPORT_OPS_MYSQL_CHARSET", source.get("MYSQL_CHARSET", "utf8mb4")),
-        connect_timeout=int(
-            source.get("SUPPORT_OPS_MYSQL_CONNECT_TIMEOUT", source.get("MYSQL_CONNECT_TIMEOUT", "5"))
+    return PostgresSettings(
+        business_dsn=source.get(
+            "SUPPORT_OPS_POSTGRES_DSN",
+            "postgresql://postgres@127.0.0.1:5432/support_ops",
+        ),
+        checkpoint_dsn=source.get(
+            "LANGGRAPH_CHECKPOINT_POSTGRES_DSN",
+            "postgresql://postgres@127.0.0.1:5432/support_ops_checkpoint",
         ),
     )
 
@@ -69,7 +63,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> SupportOpsSettings:
     source = env or os.environ
     audit_path = Path(source.get("SUPPORT_OPS_AUDIT_LOG", str(PROJECT_ROOT / "logs" / "support_ops_audit.jsonl")))
     return SupportOpsSettings(
-        mysql=load_mysql_settings(source),
+        postgres=load_postgres_settings(source),
         llm=load_llm_settings(source),
         audit_log_path=audit_path,
     )
