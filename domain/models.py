@@ -104,6 +104,90 @@ class SupportCaseResult:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class HandoffPacket:
+    """专家之间可传递的最小结构化上下文，不包含任何私有会话状态。"""
+
+    from_agent: str
+    to_agent: str
+    ticket_id: str
+    facts: tuple[dict[str, Any], ...] = ()
+    evidence: tuple[dict[str, Any], ...] = ()
+    unresolved_work: tuple[str, ...] = ()
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    """所有单 Agent 和多 Agent 角色共用的最终输出契约。"""
+
+    agent_name: str
+    customer_reply: str
+    internal_note: str
+    evidence: tuple[dict[str, Any], ...]
+    recommended_actions: tuple[dict[str, Any], ...] = ()
+    requires_approval: bool = False
+    status: Literal["complete", "handoff", "stopped", "needs_approval"] = "complete"
+    findings: tuple[dict[str, Any], ...] = ()
+    handoff: HandoffPacket | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class PendingAction:
+    """LangGraph interrupt 暴露给人工审批界面的 JSON 友好载荷。"""
+
+    agent_name: str
+    tool_name: str
+    arguments: dict[str, Any]
+    operation_id: str
+    reason: str = "写工具会改变客服业务数据"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class RunMetrics:
+    """一次运行的可比较成本与效果指标。"""
+
+    model_calls: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    tool_calls: int = 0
+    tool_failures: int = 0
+    retries: int = 0
+    elapsed_ms: float = 0.0
+    stop_reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class RunEnvelope:
+    """CLI、评测器和五类运行模式共用的顶层返回值。"""
+
+    run_id: str
+    mode: str
+    scenario: str
+    ticket_id: str
+    status: Literal["complete", "waiting_approval", "stopped", "failed"]
+    result: dict[str, Any] | None = None
+    pending_action: dict[str, Any] | None = None
+    metrics: RunMetrics = field(default_factory=RunMetrics)
+    trace: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 # 将数据库返回的 datetime 转成可序列化的 ISO 8601 字符串。
 def iso_or_none(value: Any) -> Any:
     # 只有 datetime 需要转换，其余值保持不变。

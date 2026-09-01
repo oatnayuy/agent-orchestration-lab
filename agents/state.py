@@ -31,6 +31,47 @@ class SupportState(TypedDict, total=False):
     trace: TraceLog
 
 
+class AgentSessionState(TypedDict, total=False):
+    """单个 Agent 私有的可 Checkpoint 会话状态。"""
+
+    run_id: str
+    agent_name: str
+    ticket_id: str
+    messages: list[dict[str, Any]]
+    observations: list[dict[str, Any]]
+    evidence: list[dict[str, Any]]
+    step_count: int
+    repeated_failure_key: str | None
+    repeated_failure_count: int
+    pending_tool_calls: list[dict[str, Any]]
+    result: dict[str, Any] | None
+    validation_issues: list[dict[str, str]]
+    metrics: dict[str, Any]
+    started_at: float
+    trace: TraceLog
+
+
+class CaseState(TypedDict, total=False):
+    """编排图共享的结构化工单状态。"""
+
+    run_id: str
+    mode: str
+    scenario: str
+    ticket_id: str
+    ticket: dict[str, Any] | None
+    customer: dict[str, Any] | None
+    orders: list[dict[str, Any]]
+    subscription: dict[str, Any] | None
+    evidence: list[dict[str, Any]]
+    findings: list[dict[str, Any]]
+    agent_results: dict[str, dict[str, Any]]
+    handoff: dict[str, Any] | None
+    pending_action: dict[str, Any] | None
+    result: dict[str, Any] | None
+    metrics: dict[str, Any]
+    trace: TraceLog
+
+
 NodeFn = Callable[[SupportState], dict[str, Any]]
 
 
