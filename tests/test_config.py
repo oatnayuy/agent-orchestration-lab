@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from config import load_settings
+from runtime.llm import langfuse_enabled
 
 
 class PostgresSettingsTests(unittest.TestCase):
@@ -42,6 +43,23 @@ class PostgresSettingsTests(unittest.TestCase):
             settings.postgres.checkpoint_dsn,
             "postgresql://postgres@127.0.0.1:5432/support_ops_checkpoint",
         )
+
+
+class LangfuseSettingsTests(unittest.TestCase):
+    def test_requires_explicit_enable_flag_and_credentials(self) -> None:
+        credentials = {
+            "LANGFUSE_PUBLIC_KEY": "pk-test",
+            "LANGFUSE_SECRET_KEY": "sk-test",
+        }
+        with patch.dict("os.environ", credentials, clear=True):
+            self.assertFalse(langfuse_enabled())
+
+        with patch.dict(
+            "os.environ",
+            {**credentials, "LANGFUSE_ENABLED": "true"},
+            clear=True,
+        ):
+            self.assertTrue(langfuse_enabled())
 
 
 if __name__ == "__main__":

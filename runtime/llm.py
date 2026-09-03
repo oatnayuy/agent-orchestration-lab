@@ -42,7 +42,10 @@ def call_chat_text(messages: list[dict[str, Any]], *, temperature: float = 0.2) 
 def langfuse_enabled() -> bool:
     import os
 
-    return bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
+    enabled = os.getenv("LANGFUSE_ENABLED", "").strip().lower()
+    return enabled in {"1", "true", "yes", "on"} and bool(
+        os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")
+    )
 
 
 def langfuse_callbacks() -> list:
